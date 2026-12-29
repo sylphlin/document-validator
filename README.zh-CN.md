@@ -1,9 +1,9 @@
 # document-validator
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Google GenAI SDK](https://img.shields.io/badge/Google%20GenAI%20SDK-v2.4+-4285F4.svg)](https://github.com/googleapis/python-genai)
-[![Google ADK](https://img.shields.io/badge/Google%20ADK-v2.0+-orange.svg)](https://google.github.io/adk-docs/)
-[![Gemini 3.8 Flash](https://img.shields.io/badge/Gemini%203.8-Flash-yellow.svg)](https://ai.google.dev/)
+[![Gemini Enterprise](https://img.shields.io/badge/Gemini%20Enterprise-Agent%20Skill-4285F4.svg)](https://cloud.google.com/gemini-enterprise)
+[![Agent Plugins 1.0](https://img.shields.io/badge/Agent%20Plugins-1.0.0-34A853.svg)](https://agent-plugins.org/specification)
+[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-Open%20Spec-FBBC04.svg)](https://agentskills.io/specification)
 
 [English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
 
@@ -23,7 +23,7 @@
 flowchart TD
     A([开始]) --> B
 
-    B["Phase 0 — 文档汇总\n0.0 备份直接上传的文件\n0.1 通过 Drive 链接接收文档\n0.2 建立文档清单\n0.3 检查非结构化文档\n0.4 从 PDF 文档提取文本"]
+    B["Phase 0 — 文档汇总\n0.1 接收文档（上传与 Drive 链接）\n0.2 建立文档清单\n0.3 检查非结构化文档\n0.4 从 PDF 文档提取文本"]
     B --> C
 
     C["Phase 1 — 核查清单提取\n1.1 解析核查标准文档\n1.2 构建核查清单\n1.3 检查点 — 确认核查清单"]
@@ -41,7 +41,7 @@ flowchart TD
 ### Phase 0 — 文档汇总
 代理会清点所有提供的文档，并分配简短 ID 以便在报告中追踪（例如核查标准文档用 `C-1`、`C-2`；待核查文档用 `P-1`、`P-2`、`P-3`）。如果某个文档是非结构化或以图片为主，代理会主动告知，并尽力进行提取。
 
-太大而无法直接粘贴到对话中的文档，可以改用 Google Drive 链接提供（例如"这是待核查文档：https://drive.google.com/file/d/.../view"）。代理会通过 [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py) 直接调用 Google Drive API 获取文件——不需要聊天客户端的 connector，因此即使这个 skill 部署在其他环境（例如 Google Agent Engine）也能正常工作。它使用 Application Default Credentials 进行身份验证，会先把 Google 原生文档（Docs/Sheets/Slides）导出为 PDF，让所有文档遵循相同的页码引用规范；纯文本/Markdown 文件则直接读入内容；文件夹链接则展开为清单中每个文件各一条记录。目标文件必须分享给这组凭据所对应的身份（例如部署用的 service account）——不需要、通常也不应该对政府类文件采用"知道链接的任何人均可访问"的公开分享方式。
+太大而无法直接粘贴到对话中的文档，可以直接上传或提供 Google Drive 链接（例如"这是待核查文档：https://drive.google.com/file/d/.../view"）。在 **Gemini Enterprise（Gemini Agent）** 中，代理会直接使用内置的 Google Drive Connector 以当前登录用户的权限读取文件，上传与处理中的文件会自动保存在 `/workspace`。在没有内置 Drive Connector 的本地 CLI / IDE 环境中，则会回退使用 [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py) 通过 Application Default Credentials 获取（自动将 Docs/Sheets/Slides 导出为 PDF 以保持页码引用一致，纯文本/Markdown 直接读取，文件夹链接自动展开为独立清单条目）。
 
 对于 PDF 输入，代理使用 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) 将每一页转换为 Markdown——保留页码以便引用、将表格转换为真正的 Markdown 表格而非杂乱文本，并标记出疑似扫描/以图片为主的页面。检测到的图片会被记录但不会提取其内容，让审核人员知道需要回头查看原始 PDF 中的图表。耗时过长的页面（内嵌大图片）会超时并被标记为待人工审核。矢量图形密集的页面（CAD/3D 图）则不同：页面上的文字（标题、图说、注释）仍会正常提取，只有图形本身的视觉内容会被跳过，因为那本来就需要人工查看原始页面才能确认。大型 PDF 会按页码范围分块提取，而不是一次性读入，让超过 100 页的标准文档不需要一次性全部加载。
 
@@ -185,90 +185,75 @@ flowchart TD
 
 ## 项目结构
 
-```
+```text
 document-validator/
-├── plugin.json                     # Agent Plugins 1.0 清单（注册 skills 与 rules）
-├── AGENTS.md                       # 仓库层级的代理规范与工程标准
+├── plugin.json                             # Agent Plugins 1.0 清单
+├── AGENTS.md                               # 仓库规则与工程标准
 ├── rules/
-│   └── AGENTS.md                   # 随 plugin.json 发布的客户端执行规范（Invariants）
-├── skills/                         # 符合 Agent Plugins 1.0 的单一事实来源（SSOT）
+│   └── AGENTS.md                           # 随 plugin.json 发布的客户端执行规范
+├── skills/                                 # 单一事实来源（SSOT）
 │   └── document-validator/
-│       ├── SKILL.md                # 各阶段、要求类型、报告格式、执行准则
+│       ├── SKILL.md                        # 核心四阶段工作流（精简低于 300 行，支持渐进加载）
+│       ├── references/
+│       │   ├── scoring-and-guidelines.md   # Phase 2 评分细则、模糊案例格式与边界场景准则
+│       │   └── report-template.md          # Phase 3 标准报告模板与判定规则
 │       └── scripts/
-│           ├── extract_pdf_text.py       # PDF → Markdown 提取（多进程并行处理 + CAD 快速通道）
-│           ├── fetch_drive_file.py       # Google Drive API 获取（service account / ADC）
-│           ├── gcs_state.py              # 将直接上传的文件与状态备份/恢复至 GCS
-│           ├── job_store.py              # 后台作业的 GCS 状态记录与单次原子交付（atomic deliver-once）
-│           └── run_async_validation.py   # 脱离式后台核查标准提取与核查清单构建（默认 gemini-3.8-flash）
-├── gemini-enterprise/              # 独立隔离的 Gemini Enterprise 云端代理套件
-│   ├── agent/                      # ADK wrapper — 加载 skill/SKILL.md 作为系统提示词
-│   │   ├── __init__.py             # 导出 root_agent 供 ADK 加载器使用
-│   │   ├── agent.py                # LlmAgent 构建（默认使用 gemini-3.8-flash）
-│   │   ├── drive_tool.py           # fetch_drive_file_oauth — 以用户个人 OAuth 访问 Drive（仅部署环境）
-│   │   ├── recall.py               # 通过 before_agent_callback 自动返回后台完成的核查清单或接续中断作业
-│   │   ├── skill_loader.py         # SKILL.md frontmatter 解析器
-│   │   └── tools.py                # start_job、check_job、read_asset 与 start_async_validation
-│   ├── skill/                      # skills/document-validator/ 的下游镜像（由 check_core_sync.py 验证同步）
-│   ├── tests/
-│   │   └── eval/                   # 供 `agents-cli eval` 使用的行为层级评估
-│   │       ├── datasets/basic-dataset.json
-│   │       └── eval_config.yaml
-│   ├── agents-cli-manifest.yaml    # 供 `agents-cli eval` 与 `agents-cli publish` 使用的描述文件
-│   ├── deployment_metadata.json    # 由 deploy.sh 自动更新，供 `agents-cli publish gemini-enterprise` 读取
-│   ├── deploy.sh                   # 转发至根目录 ./deploy.sh 的便捷脚本
-│   ├── GEMINI.md                   # Gemini Enterprise 套件开发与评估指南
-│   ├── requirements.txt            # 安装进部署容器的运行时依赖
-│   ├── pyproject.toml              # Gemini Enterprise 套件配置
-│   ├── .env.example                # 云端环境变量模板
-│   └── .gitignore                  # 套件层级 Git 忽略规则
-├── tests/                          # 单元测试与 SSOT 同步检查
-│   ├── check_core_sync.py          # 验证 skills/document-validator/ 与 gemini-enterprise/skill/ 完全一致
-│   └── test_*.py                   # Wrapper 与脚本单元测试
-├── setup.sh                        # 自动化 GCP 基础设施、GCS 存储桶与 IAM 权限配置脚本
-├── deploy.sh                       # 部署至 Vertex AI Agent Engine 并注册至 Gemini Enterprise
-├── .env.example                    # 运行 setup.sh / deploy.sh 前复制为 .env 的配置模板
-└── pyproject.toml                  # 本地开发依赖与 pytest 测试配置
+│           ├── extract_pdf_text.py         # PDF -> Markdown 提取（多进程并行 + CAD 快速通道）
+│           └── fetch_drive_file.py         # 本地 Google Drive 回退脚本（ADC；不打包进 GE 上传包）
+├── scripts/
+│   └── build_ge_skill_zip.py               # 打包并校验 Gemini Enterprise 上传用 Skill .zip
+├── tests/
+│   ├── test_extract_pdf_text.py            # PDF/CAD 提取与单页超时单元测试
+│   └── test_ge_skill_package.py            # Gemini Enterprise Skill .zip 规格校验测试
+├── setup.sh                                # 本地 Antigravity / CLI 插件 Python 依赖安装脚本
+└── pyproject.toml                          # 本地开发依赖与 pytest 配置
 ```
 
-本仓库采用符合 **[Agent Plugins 1.0 Specification](https://agent-plugins.org/specification)** 的双环境架构：
-1. **Google Antigravity 插件与技能（`skills/document-validator/`）**：作为本地 CLI / IDE 代理执行的单一事实来源（SSOT）。
-2. **Gemini Enterprise 云端代理（`gemini-enterprise/`）**：独立封装 ADK wrapper（[`gemini-enterprise/agent/`](gemini-enterprise/agent/)）与同步的技能镜像（[`gemini-enterprise/skill/`](gemini-enterprise/skill/)）。`agent/` wrapper 会将 [`SKILL.md`](skills/document-validator/SKILL.md) 加载为代理的系统提示词，并通过 `start_job`/`check_job` 暴露 `scripts/`。`agent/` 里的任何东西都不是文档核查专属的——要改变代理的行为，应该编辑 `skills/document-validator/SKILL.md`，而非 wrapper 代码。唯一的例外是 [`drive_tool.py`](gemini-enterprise/agent/drive_tool.py)：它需要 ADK 的 `ToolContext` 来驱动 OAuth 同意流程，只在配置了 `GOOGLE_OAUTH_CLIENT_ID` 时才会注册；否则代理会回退使用 `fetch_drive_file.py`。
+本仓库采用单一 SSOT 的 **Agent-as-Runtime** 设计，同时兼容 **[Agent Plugins 1.0](https://agent-plugins.org/specification)** 与 **[Agent Skills](https://agentskills.io/specification)**：
+1. **Gemini Enterprise（Gemini Agent）**：直接在 Gemini Agent 的托管云端沙盒中运行（预装 `pdfplumber`、`pypdfium2`、持久化 `/workspace`、原生 Google Drive Connector 与后台长时任务），无需编写 ADK wrapper 或额外云端部署。
+2. **Google Antigravity 与本地 CLI 客户端**：直接将整个仓库作为 Agent Plugins 1.0 插件安装加载（`plugin.json` + `rules/AGENTS.md` + `skills/document-validator/`）。
 
-## 评估与测试
-
-### 单元测试与 SSOT 同步验证
+## 测试与打包
 
 ```bash
-python3 tests/check_core_sync.py
+# 运行单元测试与打包规格校验
 pytest -v
+
+# 生成并校验 Gemini Enterprise 上传包 dist/document-validator-ge-skill.zip
+python3 scripts/build_ge_skill_zip.py
 ```
-
-### 行为层级评估（`agents-cli eval`）
-
-`tests/test_*.py` 负责检查 wrapper 与脚本机制（`start_job` 执行、路径穿越防护、PDF 提取、异步批量评分）。至于合规/缺失分析逻辑本身是否"正确"——判定是否正确、找出的缺失是否正确——则通过 `gemini-enterprise/` 目录下的 [`google-agents-cli`](https://pypi.org/project/google-agents-cli/) 评估工具验证：
-
-```bash
-cd gemini-enterprise
-agents-cli eval generate   # 在 tests/eval/datasets/basic-dataset.json 上运行真正的代理
-agents-cli eval grade      # 按 tests/eval/eval_config.yaml 的指标为这些 trace 评分
-```
-
-需要 `gcloud auth application-default login` 与 `GOOGLE_CLOUD_PROJECT`（可用 `--project` 覆盖）——这会调用真正的 Gemini 模型（`gemini-3.8-flash`）。预先建好的三个案例涵盖通过、缺少强制要求、以及取消资格条件这三种情形；随着 skill 演进，可在 `gemini-enterprise/tests/eval/datasets/` 下新增更多案例。数据集结构、指标编写方式、以及"按失败案例迭代"的工作流程，请参考 `agents-cli eval --help` 与 `google-agents-cli-eval` skill。
 
 ---
 
-## 安装与部署
+## 安装与使用
 
-请按运行环境选择以下两种安装部署方式之一：
+请按运行环境选择对应方式：
 
-| 部署方式 | 目标环境 | 安装工具 | 主要操作界面 |
+| 安装方式 | 目标环境 | 安装步骤 | 主要界面 |
 | :--- | :--- | :--- | :--- |
-| **方式一：Google Antigravity & Agent Plugins** | 本地 Antigravity IDE 与 Agent Skill | `pip` / `uv` + `./setup.sh` | Antigravity IDE 对话窗口 |
-| **方式二：Gemini Enterprise** | Cloud Vertex AI Agent Runtime | `./setup.sh` + `./deploy.sh` | Gemini Enterprise Web UI、Agent Engine |
+| **方式一：Gemini Enterprise（Gemini Agent）** | 云端托管 SaaS（零部署） | 上传 `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
+| **方式二：Google Antigravity & Agent Plugins 1.0** | 本地 Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI 对话 |
 
-### 方式一：Google Antigravity 插件与技能安装
+### 方式一：Gemini Enterprise（Gemini Agent）直接上传 Skill
 
-安装为 **Agent Plugins 1.0** 插件，让代理自动加载 `skills/document-validator/` 与 `rules/AGENTS.md`：
+无需部署 ADK、Cloud Run 或创建任何 GCP 存储桶：
+
+1. 从最新的 GitHub Release 下载预打包的 Skill 压缩包：
+   - [`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
+   - 或自行从源码打包：
+     ```bash
+     python3 scripts/build_ge_skill_zip.py
+     # 输出：dist/document-validator-ge-skill.zip
+     ```
+2. 打开 **Gemini Enterprise** 网页版，进入左侧 **Customize > Skills**。
+3. 点击 **Add skill > Upload skill** 并导入 `document-validator-ge-skill.zip`。
+4. 在对话框输入 `/document-validator`（或直接上传文件、粘贴 Drive 链接）即可开始核查。
+
+该上传包仅包含 `SKILL.md`、`references/*.md` 与 `scripts/extract_pdf_text.py`（已排除本地凭据脚本 `fetch_drive_file.py`），确保能在 Gemini Agent 无凭据沙盒中干净运行，并直接使用内置 Google Drive Connector。
+
+### 方式二：Google Antigravity 与 Agent Plugins 1.0 安装
+
+安装为 **Agent Plugins 1.0** 插件，让本地代理自动加载 `skills/document-validator/` 与 `rules/AGENTS.md`：
 
 ```bash
 # 选项 A：全局插件安装（所有工作区均可使用）
@@ -279,50 +264,18 @@ git clone https://github.com/sylphlin/document-validator.git ~/.gemini/config/pl
 mkdir -p .agents/plugins
 git clone https://github.com/sylphlin/document-validator.git .agents/plugins/document-validator
 
-# 选项 C：旧版独立 Skill 目录安装（~/.gemini/config/skills/ 兼容方式）
+# 选项 C：旧版独立 Skill 目录兼容方式（~/.gemini/config/skills/）
 mkdir -p ~/.gemini/config/skills
 ln -s ~/.gemini/config/plugins/document-validator/skills/document-validator ~/.gemini/config/skills/document-validator
 ```
 
-安装本地 Python 依赖并初始化 Google Cloud 环境（若需使用 Google Drive 获取或异步批量核查）：
+安装本地 Python 依赖（`pdfplumber`、`pypdfium2` 以及可选的 Google Drive API 客户端）：
 
 ```bash
 cd ~/.gemini/config/plugins/document-validator
-pip install -e ".[dev]"
-./setup.sh --project <your-project-id>
+./setup.sh
+# 若仅核查本地文件，可跳过 Google Drive 依赖：
+./setup.sh --no-drive
 ```
 
-### 方式二：Gemini Enterprise 云端部署
-
-#### 1. 云端基础设施自动化配置（`setup.sh`）
-
-运行 `setup.sh` 自动启用所需的 GCP API、创建并配置会话存储桶（`gs://document-validator-sessions-${PROJECT_ID}`，含 15 天生命周期自动清理）与部署暂存存储桶（`gs://document-validator-staging-${PROJECT_ID}`）、绑定 Service Account IAM 权限，并写入 `.env`：
-
-```bash
-./setup.sh -p <your-project-id> -r us-central1
-# 预览将执行的操作而不实际更改：
-./setup.sh --dry-run -p <your-project-id>
-```
-
-如有需要可编辑 `.env` — 如果核查标准或待核查 PDF 文件非常庞大，可视需求调整 `AGENT_MEMORY`（默认 `32Gi`），因为容器内存不足时会被静默 OOM-killed。
-
-#### 2. 部署至 Vertex AI Agent Engine 并注册至 Gemini Enterprise（`deploy.sh`）
-
-```bash
-# 部署至 Vertex AI Agent Engine
-./deploy.sh
-
-# 部署并通过 agents-cli publish 自动注册至 Gemini Enterprise
-./deploy.sh --project <your-project-id> --region us-central1 --ge <your-ge-app-id>
-
-# 或使用位置参数覆盖 project/region：
-./deploy.sh <project-id> <region>
-```
-
-`deploy.sh` 会将 `gemini-enterprise/agent` 与 `gemini-enterprise/skill` 一起打包暂存、通过 `adk deploy agent_engine` 部署、将 `AGENT_ENGINE_ID` 写回 `.env`，并自动生成 `gemini-enterprise/deployment_metadata.json`。首次运行后再次部署会原地更新同一个 Agent Engine 实例。
-
-#### 3. Google Drive 访问权限与会话持久化注意事项
-
-- **Service Account 访问 Drive（默认）：** 默认的 Google Drive 获取路径（`fetch_drive_file.py`）需要部署用的 service account 具备审核人员所提供链接文件的读取权限。请将目标 Drive 文件或文件夹分享给该 service account 的电子邮件地址；不需要开启"知道链接的任何人均可访问"。
-- **以用户个人 OAuth 访问 Drive（可选）：** 在 `.env` 中设置 `GOOGLE_OAUTH_CLIENT_ID` 与 `GOOGLE_OAUTH_CLIENT_SECRET`（见 `.env.example`）即可启用 [`gemini-enterprise/agent/drive_tool.py`](gemini-enterprise/agent/drive_tool.py)。配置后，代理会以通过 Gemini Enterprise 登录的用户身份访问 Drive。请在 Google Cloud Console → APIs & Services → Credentials 中创建 OAuth 客户端（类型选"Web 应用"，启用 Drive API，同意屏幕范围设为 `drive.readonly`）。两者均留空则使用上方的 service account 路径。
-- **短暂容器状态备份与后台作业召回（`gcs_state.py`、`job_store.py` 与 `recall.py`）：** Agent Engine 的容器实例是临时性的，同一段对话的不同轮次之间可能会被替换。`gcs_state.py` 会将直接上传的文件与检查点状态备份并恢复自 `gs://document-validator-sessions-{GOOGLE_CLOUD_PROJECT}`（由 `./setup.sh` 自动创建）；而 `job_store.py` 与 `recall.py` 则负责追踪脱离式后台核查标准提取作业（`run_async_validation.py`），在用户下一轮次发消息时自动交付完成的核查清单或自动接续中断的作业。
+> **旧版 ADK / Vertex AI Agent Engine 部署归档**：如果你的场景需要独立托管的 ADK 服务（例如外部 Webhook 无人触发或独立 Service Account 隔离），请参考归档于 [`legacy/ge-adk`](https://github.com/sylphlin/document-validator/tree/legacy/ge-adk) 分支（`v1.0.0-ge` tag）的旧版实现。

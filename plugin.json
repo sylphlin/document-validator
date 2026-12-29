@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "document-validator",
-  "version": "1.0.0",
-  "description": "Systematic document compliance and audit suite. Extracts structured requirement checklists from criteria documents (regulations, tender specs, review-committee comments, checklists), evaluates pending submission packages with page-level PDF/CAD extraction and Google Drive integration, and generates confidence-scored gap analysis and disposition reports.",
+  "version": "2.0.0",
+  "description": "Systematic document compliance and audit suite for Gemini Enterprise (Gemini Agent) and Agent Plugins 1.0 clients (Google Antigravity, Claude Code). Extracts structured requirement checklists from criteria documents, evaluates pending submission packages with page-level PDF/CAD extraction and Google Drive integration, and generates confidence-scored gap analysis and disposition reports.",
   "author": {
     "name": "sylphlin",
     "url": "https://github.com/sylphlin"
@@ -18,8 +18,9 @@
     "regulation-check",
     "pdf-extraction",
     "google-drive",
-    "gemini",
-    "vertex-ai",
-    "adk"
+    "gemini-enterprise",
+    "gemini-agent",
+    "agent-skills",
+    "agent-plugins"
   ]
 }
