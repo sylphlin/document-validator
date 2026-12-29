@@ -11,9 +11,11 @@
 
 ![Document Processing Framework](images/workflow.png)
 
-`document-validator` 是一個文件符合性查核代理人（agent）。給定**查核標準文件**（定義要求的文件——可能是法規、招標規範、審查委員會意見、內部檢核清單）與**待查文件**（要被查核的文件——申請書、投標書、計劃書），它會系統性地檢查查核標準中的每一項要求，是否都在待查文件中被滿足。
+`document-validator` 是一款為 **Agent-as-Runtime** 架構設計的文件符合性查核 Skill 與 Plugin，可直接作為零部署 Skill 套件上傳至 **Gemini Enterprise（Gemini Agent）**，也可作為 **Agent Plugins 1.0** 外掛安裝於 **Google Antigravity**（或其他相容用戶端）。給定**查核標準文件**（法規、招標規範、審查委員會意見或內部檢核清單）與**待查文件**（申請書、投標書、計劃書），它會系統性地逐條檢核每一項要求是否被滿足。
 
-這個代理人不只是做關鍵字比對。它會從查核標準文件中建立結構化的查核清單，逐項對照待查文件評分，並產出一份稽核報告，清楚標示哪些項目已滿足、哪些部分滿足、哪些缺漏——讓審查者不需要逐頁閱讀就能立即採取行動。
+這個 Skill 不只是做關鍵字比對，而是先萃取結構化的查核清單並與使用者確認，再逐項評分並產出可追溯、具證據出處的稽核報告，清楚標示符合、部分符合、缺漏與無法判定項目，讓審查者不必逐頁細讀就能立即採取行動。
+
+> **快速開始：** [Gemini Enterprise 安裝教學（零部署上傳 Skill）](#install-gemini-enterprise) | [Google Antigravity 安裝教學（Agent Plugins 1.0）](#install-antigravity)
 
 ---
 
@@ -43,7 +45,7 @@ flowchart TD
 
 太大而無法直接貼入對話的文件，可以直接上傳或提供 Google Drive 連結（例如「這是待查文件：https://drive.google.com/file/d/.../view」）。在 **Gemini Enterprise（Gemini Agent）** 中，代理人會直接使用內建的 Google Drive Connector 以目前登入使用者的權限讀取檔案，上傳與處理中的檔案會自動保存在 `/workspace`。在沒有內建 Drive Connector 的本機 CLI / IDE 環境中，則會退回使用 [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py) 透過 Application Default Credentials 擷取（自動將 Docs/Sheets/Slides 匯出為 PDF 維持頁碼引用一致，純文字/Markdown 直接讀取，資料夾連結則自動展開為個別清冊項目）。
 
-對於 PDF 輸入，代理人使用 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) 將每一頁轉成 Markdown——保留頁碼以便引用、將表格轉成真正的 Markdown 表格而非雜亂文字，並標示出疑似掃描/圖片為主的頁面。偵測到的圖片會被記錄但不會被擷取內容，讓審查者知道需要回頭查看原始 PDF 中的圖表。耗時過久的頁面（內嵌大型圖片）會逾時並標記為待人工審閱。向量圖形密集的頁面（CAD/3D 圖）則不同：頁面上的文字（標題、圖說、註記）仍會正常擷取，只有圖面本身的視覺內容會被略過，因為那本來就需要人工查看原始頁面才能確認。大型 PDF 會以分頁範圍區塊方式擷取,而非一次性讀入,讓超過 100 頁的查核標準文件不需要一次全部載入。
+對於 PDF 輸入，代理人使用 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) 將每一頁轉成 Markdown——保留頁碼以便引用、將表格轉成真正的 Markdown 表格而非雜亂文字，並標示出疑似掃描/圖片為主的頁面。偵測到的圖片會被記錄但不會被擷取內容，讓審查者知道需要回頭查看原始 PDF 中的圖表。耗時過久的頁面（內嵌大型圖片）會逾時並標記為待人工審閱。向量圖形密集的頁面（CAD/3D 圖）則不同：頁面上的文字（標題、圖說、註記）仍會正常擷取，只有圖面本身的視覺內容會被略過，因為那本來就需要人工查看原始頁面才能確認。大型 PDF 會以分頁範圍區塊方式擷取，而非一次性讀入，讓超過 100 頁的查核標準文件不需要一次全部載入。
 
 ### Phase 1 — 查核清單萃取
 代理人會解析查核標準文件並擷取每一項要求，依類型分類：
@@ -88,14 +90,15 @@ flowchart TD
 
 ## 如何使用
 
-### Antigravity 使用方式與情境
+### Gemini Enterprise 與 Antigravity 使用方式
 
-當安裝為 Antigravity 外掛（Plugin）或技能（Skill）時，你可以使用極簡的 `/` 斜線指令搭配 `@` 檔案提及，或使用自然語言提示詞呼叫 `document-validator`：
+安裝為 **Gemini Enterprise Skill** 或 **Antigravity Plugin** 後，可透過 `/` 斜線指令、Skills 頁面按鈕或自然語言提示詞直接啟動：
 
-| 情境 | 極簡指令（`/` + `@`） | 自然語言提示詞 |
+| 環境 / 情境 | 快速呼叫方式 | 自然語言提示詞 |
 |---|---|---|
-| **本地 PDF 查核** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"請依據 @guidelines.pdf 的查核標準，查核 @application.pdf 是否符合規定。"` |
-| **Google Drive 查核** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"請檢查這份雲端硬碟上的投標書是否滿足我們招標規範中的每一項強制要求。"` |
+| **Gemini Enterprise（上傳檔案或 Drive 連結）** | 輸入 `/document-validator` 並附上 PDF 或 Google Drive 連結（或從 **Customize > Skills > document-validator > Use now** 啟動） | `"請依這份 Drive 招標規範 https://drive.google.com/file/d/.../view 審查附件申請書是否符合所有強制要求。"` |
+| **Antigravity（本機 PDF 查核）** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"請依據 @guidelines.pdf 的查核標準，查核 @application.pdf 是否符合規定。"` |
+| **Antigravity（Google Drive 查核）** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"請檢查這份雲端硬碟上的投標書是否滿足我們招標規範中的每一項強制要求。"` |
 
 **第一步** — 說明你要查核什麼，並提供文件——PDF 可用 Google Drive 連結（或直接上傳 / 本地 `@` 檔案引用），純文字/Markdown 可以直接貼在訊息中。查核標準不一定要是法規；以下是幾個範例情境：
 
@@ -234,23 +237,37 @@ python3 scripts/build_ge_skill_zip.py
 | **方式一：Gemini Enterprise（Gemini Agent）** | 雲端託管 SaaS（零部署） | 上傳 `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
 | **方式二：Google Antigravity & Agent Plugins 1.0** | 本機 Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI 對話 |
 
+<a id="install-gemini-enterprise"></a>
 ### 方式一：Gemini Enterprise（Gemini Agent）直接上傳 Skill
 
-不需要部署 ADK、Cloud Run 或建立任何 GCP 儲存桶：
+在 Gemini Agent 的 **Agent-as-Runtime** 架構下，完全不需要部署 ADK、Cloud Run、建立 GCS 儲存桶或設定 Service Account。Gemini Enterprise 內建託管雲端沙盒（已預裝 `pdfplumber` 與 `pypdfium2`）、持久 `/workspace` 儲存、背景長時任務與原生 Google Drive Connector。
 
-1. 從最新的 GitHub Release 下載預先打包好的 Skill 壓縮檔：
-   - [`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
-   - 或自行從原始碼打包：
+#### 前置條件
+- 具備 Gemini Enterprise（Enterprise / Enterprise Plus）或 Gemini Team 訂閱，且組織管理員已開啟 **Skills** 功能。
+- 選用：若希望直接貼 Google Drive 連結讀取檔案，請確認已啟用內建 **Google Drive Connector**。
+
+#### 安裝步驟
+1. **取得 Skill 壓縮包**：
+   - 從最新的 GitHub Release 直接下載：[`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
+   - 或從原始碼自行打包並驗證：
      ```bash
      python3 scripts/build_ge_skill_zip.py
-     # 產出：dist/document-validator-ge-skill.zip
+     # 產出：dist/document-validator-ge-skill.zip（約 18 KB）
      ```
-2. 開啟 **Gemini Enterprise** 網頁版，前往左側 **Customize > Skills**。
-3. 點選 **Add skill > Upload skill** 並匯入 `document-validator-ge-skill.zip`。
-4. 在對話框輸入 `/document-validator`（或直接上傳檔案、貼上 Drive 連結）即可開始審查。
+2. **於 Gemini Enterprise 匯入**：
+   1. 開啟 **Gemini Enterprise** 網頁版，點選左側選單 **Customize > Skills**。
+   2. 點選 **Add skill > Upload skill**。
+   3. 拖曳 `document-validator-ge-skill.zip`（或點 **Browse files** 選取檔案），再點 **Import**。
+   4. 系統會自動執行 Skill 安全掃描；匯入完成後預設即為啟用（**Active**）狀態。日後若上傳同名（`document-validator`）的新版本 `.zip`，系統會自動原地覆蓋更新。
 
-此上傳包僅包含 `SKILL.md`、`references/*.md` 與 `scripts/extract_pdf_text.py`（已排除本機憑證腳本 `fetch_drive_file.py`），確保能在 Gemini Agent 無憑證沙盒中乾淨運作，並直接沿用內建 Google Drive Connector。
+#### 在 Gemini Enterprise 中啟動的 3 種方式
+- **斜線指令**：在對話框輸入 `/` 並選擇 `document-validator`。
+- **從 Skills 頁面啟動**：進入 **Customize > Skills > document-validator** 後點選 **Use now**。
+- **自動觸發**：直接上傳查核標準與待查文件（或貼上 Drive 連結）並請 Gemini 進行合規審查，平台會依 Skill 描述自動載入執行。
 
+> **封裝內容說明**：`document-validator-ge-skill.zip` 刻意僅包含 `SKILL.md`、`references/scoring-and-guidelines.md`、`references/report-template.md` 與 `scripts/extract_pdf_text.py`（排除本機憑證腳本 `fetch_drive_file.py`），以符合 Gemini Agent 無憑證沙盒與安全掃描規範。
+
+<a id="install-antigravity"></a>
 ### 方式二：Google Antigravity 與 Agent Plugins 1.0 安裝
 
 安裝為 **Agent Plugins 1.0** 外掛，讓本機代理人自動載入 `skills/document-validator/` 與 `rules/AGENTS.md`：

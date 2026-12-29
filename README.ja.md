@@ -11,9 +11,11 @@
 
 ![Document Processing Framework](images/workflow.png)
 
-`document-validator` は文書適合性検証エージェント（agent）です。**基準文書**（要件を定義する文書——法令、入札仕様書、審査委員会の意見、社内チェックリストなど）と**対象文書**（検証される文書——申請書、提案書、事業計画書など）を与えると、基準文書のすべての要件が対象文書で満たされているかを体系的に検証します。
+`document-validator` は **Agent-as-Runtime** アーキテクチャ向けに設計された文書適合性検証スキル兼プラグインです。**Gemini Enterprise（Gemini Agent）** にはデプロイ不要の Skill パッケージとしてそのままアップロードでき、**Google Antigravity** などの Agent Plugins 1.0 クライアントにはローカルプラグインとして導入できます。**基準文書**（法令、入札仕様書、審査委員会の意見、社内チェックリストなど）と**対象文書**（申請書、提案書、事業計画書など）を与えると、すべての要件が満たされているかを体系的に検証します。
 
-このエージェントは単純なキーワード一致では動作しません。基準文書から構造化されたチェックリストを構築し、対象文書に対して各要件を評価し、何が満たされているか、何が部分的か、何が欠落しているかを明示した審査レポートを生成します——レビュアーが全ページを読まなくても即座に対応できるようにします。
+単なるキーワード検索ではなく、構造化されたチェックリストを作成して確認を取ったうえで各要件を採点し、適合・部分適合・欠落・判定不能を根拠付きで明示した監査レポートを生成します。
+
+> **クイックスタート：** [Gemini Enterprise への導入（デプロイ不要の Skill アップロード）](#install-gemini-enterprise) | [Google Antigravity への導入（Agent Plugins 1.0）](#install-antigravity)
 
 ---
 
@@ -88,14 +90,15 @@ PDF 入力に対しては、エージェントは [`skills/document-validator/sc
 
 ## 使い方
 
-### Antigravity での使い方とシナリオ
+### Gemini Enterprise・Antigravity での使い方
 
-Antigravity プラグインまたはスキルとしてインストールした場合、最小限の `/` スラッシュコマンドと `@` ファイルメンション、または自然言語プロンプトで `document-validator` を呼び出すことができます：
+**Gemini Enterprise Skill** または **Antigravity Plugin** として導入すると、`/` スラッシュコマンド、Skills ページ、または自然言語プロンプトからすぐに呼び出せます：
 
-| シナリオ | 最小コマンド（`/` + `@`） | 自然言語プロンプト |
+| 環境 / シナリオ | クイック実行 | 自然言語プロンプト |
 |---|---|---|
-| **ローカル PDF 検証** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"@guidelines.pdf の基準に従って @application.pdf が適合しているか検証してください。"` |
-| **Google Drive 検証** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"Drive 上のこの提案書が当社の入札仕様書のすべての必須要件を満たしているか確認してください。"` |
+| **Gemini Enterprise（アップロード / Drive）** | `/document-validator` と入力して PDF または Drive リンクを添付（または **Customize > Skills > document-validator > Use now** をクリック） | `"Drive 上の入札仕様書 https://drive.google.com/file/d/.../view に照らして添付の申請書を検証してください。"` |
+| **Antigravity（ローカル PDF 検証）** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"@guidelines.pdf の基準に従って @application.pdf が適合しているか検証してください。"` |
+| **Antigravity（Google Drive 検証）** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"Drive 上のこの提案書が当社の入札仕様書のすべての必須要件を満たしているか確認してください。"` |
 
 **ステップ 1** — 何を検証したいかを説明し、文書を提供します——PDF は Google Drive リンク（または直接アップロード / ローカル `@` ファイル参照）、プレーンテキスト/Markdown はメッセージに直接貼り付けます。基準は法令である必要はありません；いくつかの例：
 
@@ -234,23 +237,37 @@ python3 scripts/build_ge_skill_zip.py
 | **方法 1：Gemini Enterprise（Gemini Agent）** | クラウドマネージド SaaS（デプロイ不要） | `document-validator-ge-skill.zip` をアップロード | Gemini Enterprise Web / Mobile |
 | **方法 2：Google Antigravity & Agent Plugins 1.0** | ローカル Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI チャット |
 
+<a id="install-gemini-enterprise"></a>
 ### 方法 1：Gemini Enterprise（Gemini Agent）へのスキルアップロード
 
-ADK デプロイ、Cloud Run サービス、GCP バケットの作成は一切不要です：
+Gemini Agent の **Agent-as-Runtime** アーキテクチャにより、ADK ラッパー、Cloud Run、GCS バケット、サービスアカウントの構築は一切不要です。マネージドクラウドサンドボックス（`pdfplumber` / `pypdfium2` プリインストール）、永続 `/workspace`、長時間バックグラウンドタスク、ネイティブ Google Drive コネクタをそのまま利用できます。
 
-1. 最新の GitHub Release からパッケージ済みアーカイブをダウンロードします：
-   - [`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
-   - またはソースからローカルで生成します：
+#### 前提条件
+- Gemini Enterprise（Enterprise / Enterprise Plus）または Gemini Team プランで、組織管理者により **Skills** が有効化されていること。
+- オプション：ファイル直接アップロードの代わりに Google Drive リンクを渡す場合は、組み込みの **Google Drive コネクタ** を有効化してください。
+
+#### 導入手順
+1. **Skill パッケージを入手する**：
+   - 最新の GitHub Release からダウンロード：[`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
+   - またはソースからローカルで生成・検証：
      ```bash
      python3 scripts/build_ge_skill_zip.py
-     # 出力先：dist/document-validator-ge-skill.zip
+     # 出力先：dist/document-validator-ge-skill.zip（約 18 KB）
      ```
-2. **Gemini Enterprise** Web アプリを開き、**Customize > Skills** へ移動します。
-3. **Add skill > Upload skill** をクリックし、`document-validator-ge-skill.zip` をインポートします。
-4. チャットで `/document-validator` を呼び出すか、基準文書と対象文書をアップロード／Drive リンクで共有します。
+2. **Gemini Enterprise にインポートする**：
+   1. **Gemini Enterprise** Web アプリを開き、左メニューから **Customize > Skills** へ移動します。
+   2. **Add skill > Upload skill** をクリックします。
+   3. `document-validator-ge-skill.zip` をドラッグ＆ドロップ（または **Browse files** で選択）し、**Import** をクリックします。
+   4. 自動セキュリティスキャン完了後、デフォルトで有効（**Active**）になります。同名の新しい `.zip` を再アップロードすると上書き更新されます。
 
-アーカイブには `SKILL.md`、`references/*.md`、`scripts/extract_pdf_text.py` のみを含め、ローカル認証用スクリプト（`fetch_drive_file.py`）は除外しています。これにより認証情報を持たない Gemini Agent サンドボックスで安全に動作し、組み込みの Google Drive コネクタをそのまま利用できます。
+#### Gemini Enterprise での実行方法（3 通り）
+- **スラッシュコマンド**：入力欄で `/` を入力し、`document-validator` を選択します。
+- **Skills ページから開始**：**Customize > Skills > document-validator** を開き、**Use now** をクリックします。
+- **自動選択**：基準文書と対象文書をアップロード（または Drive リンクを共有）して適合性検証を依頼すると、スキルの説明に基づいて自動適用されます。
 
+> **パッケージ構成**：`document-validator-ge-skill.zip` には `SKILL.md`、`references/scoring-and-guidelines.md`、`references/report-template.md`、`scripts/extract_pdf_text.py` のみを含め、ローカル認証スクリプト（`fetch_drive_file.py`）は除外しています。認証情報を持たないサンドボックスとセキュリティスキャンに適合します。
+
+<a id="install-antigravity"></a>
 ### 方法 2：Google Antigravity & Agent Plugins 1.0 インストール
 
 **Agent Plugins 1.0** プラグインとしてインストールすると、`skills/document-validator/` と `rules/AGENTS.md` が自動的に読み込まれます：

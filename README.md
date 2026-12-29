@@ -11,9 +11,11 @@
 
 ![Document Processing Framework](images/workflow.png)
 
-`document-validator` is a document conformance agent. Given **Criteria Documents** (what defines the requirements — a regulation, a tender specification, review-committee comments, an internal checklist) and **Pending Documents** (the document(s) being checked against it — an application, a bid, a project plan), it systematically checks whether every requirement in the criteria is addressed in the pending documents.
+`document-validator` is a document conformance skill and plugin built for the **Agent-as-Runtime** architecture. It runs directly on **Gemini Enterprise (Gemini Agent)** as a zero-deploy Skill package and on **Google Antigravity** (or other Agent Plugins 1.0 clients) as a local plugin. Given **Criteria Documents** (what defines the requirements: a regulation, tender specification, review-committee comments, or internal checklist) and **Pending Documents** (the application, bid, or project plan being checked), it systematically verifies whether every requirement is addressed.
 
-The agent does not simply scan for keywords. It builds a structured criteria checklist from the criteria, scores each requirement against the pending documents, and produces an audit report that clearly shows what is present, what is partial, and what is missing — so a reviewer can act immediately without reading every page themselves.
+The agent does not simply scan for keywords. It builds a structured criteria checklist, confirms it with you, scores each requirement against the pending documents, and produces a defensible audit report showing what is compliant, partial, missing, or indeterminate so reviewers can act immediately without reading every page themselves.
+
+> **Quick Start:** [Install on Gemini Enterprise (zero-deploy Skill upload)](#install-gemini-enterprise) | [Install on Google Antigravity (Agent Plugins 1.0)](#install-antigravity)
 
 ---
 
@@ -88,14 +90,15 @@ Disposition options: *Approve* / *Request correction* / *Return filing* / *Escal
 
 ## How to Use
 
-### Antigravity Usage & Scenarios
+### Usage in Gemini Enterprise & Antigravity
 
-When installed as an Antigravity plugin or skill, you can invoke `document-validator` with minimal `/` slash commands + `@` file mentions, or natural language prompts:
+Once installed as a **Gemini Enterprise Skill** or an **Antigravity Plugin**, you can invoke `document-validator` with `/` slash commands, directly from the Skills menu, or via natural language prompts:
 
-| Scenario | Minimal Command (`/` + `@`) | Natural Language Prompt |
+| Environment / Scenario | Quick Invocation | Natural Language Prompt |
 |---|---|---|
-| **Local PDF Validation** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"Please validate @application.pdf against the criteria in @guidelines.pdf."` |
-| **Google Drive Validation** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"Check whether this pending proposal on Drive meets all mandatory requirements in our tender spec."` |
+| **Gemini Enterprise (Uploads or Drive)** | Type `/document-validator`, attach PDFs or paste Google Drive links (or click **Customize > Skills > document-validator > Use now**) | `"Validate the attached application PDF against our tender spec on Drive: https://drive.google.com/file/d/.../view"` |
+| **Antigravity (Local PDFs)** | `/document-validator Criteria: @guidelines.pdf, Pending: @application.pdf` | `"Please validate @application.pdf against the criteria in @guidelines.pdf."` |
+| **Antigravity (Google Drive)** | `/document-validator Criteria: https://drive.google.com/file/d/.../view, Pending: https://drive.google.com/file/d/.../view` | `"Check whether this pending proposal on Drive meets all mandatory requirements in our tender spec."` |
 
 **Step 1** — Describe what you're validating and provide the documents — PDFs
 as a Google Drive link (or a direct upload / local `@` file reference), plain text/Markdown pasted right
@@ -240,23 +243,37 @@ Select the setup path matching your environment:
 | **Method 1: Gemini Enterprise (Gemini Agent)** | Cloud Managed SaaS (zero deployment) | Upload `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
 | **Method 2: Google Antigravity & Agent Plugins 1.0** | Local Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI chat |
 
+<a id="install-gemini-enterprise"></a>
 ### Method 1: Gemini Enterprise (Gemini Agent) Skill Upload
 
-No ADK deployment, Cloud Run service, or GCP bucket setup is needed.
+Under Gemini Agent's **Agent-as-Runtime** architecture, no ADK wrapper, Cloud Run deployment, GCS bucket, or Service Account setup is required. Gemini Enterprise provides the managed cloud sandbox (`pdfplumber` and `pypdfium2` preinstalled), persistent `/workspace` storage, long-running background tasks, and native Google Drive connector out of the box.
 
-1. Download the pre-packaged skill archive from the latest GitHub Release:
-   - [`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
-   - Or build it yourself from source:
+#### Prerequisites
+- A Gemini Enterprise (Enterprise / Enterprise Plus) or Gemini Team subscription with **Skills** enabled by your organization administrator.
+- Optional: **Google Drive connector** enabled if you plan to pass Google Drive links instead of uploading files directly.
+
+#### Installation Steps
+1. **Get the Skill package**:
+   - Download the pre-built archive from the latest GitHub Release: [`document-validator-ge-skill.zip`](https://github.com/sylphlin/document-validator/releases/latest/download/document-validator-ge-skill.zip)
+   - Or build and validate it locally from source:
      ```bash
      python3 scripts/build_ge_skill_zip.py
-     # Outputs: dist/document-validator-ge-skill.zip
+     # Output: dist/document-validator-ge-skill.zip (~18 KB)
      ```
-2. Open **Gemini Enterprise** on the web and go to **Customize > Skills**.
-3. Click **Add skill > Upload skill** and import `document-validator-ge-skill.zip`.
-4. Invoke `/document-validator` in chat (or simply upload/link your criteria and pending documents).
+2. **Upload in Gemini Enterprise**:
+   1. Open **Gemini Enterprise** on the web and click **Customize > Skills** in the left navigation menu.
+   2. Click **Add skill > Upload skill**.
+   3. Drag and drop `document-validator-ge-skill.zip` (or click **Browse files**), then click **Import**.
+   4. Gemini Enterprise automatically runs a skill security scan; once imported, the skill is **Active** by default. Re-uploading a newer zip with the same skill name (`document-validator`) updates it in place.
 
-The packaged archive intentionally includes only `SKILL.md`, `references/*.md`, and `scripts/extract_pdf_text.py` (excluding local credential scripts like `fetch_drive_file.py`), so it runs cleanly inside Gemini Agent's credential-free sandbox and uses your built-in Google Drive connector.
+#### How to Run in Gemini Enterprise
+- **Slash command**: type `/` in the prompt box and select `document-validator`.
+- **From the Skills page**: open **Customize > Skills > document-validator** and click **Use now**.
+- **Automatic selection**: upload both your criteria and pending documents (or paste Drive links) and ask Gemini to validate compliance; Gemini matches the skill automatically from its description.
 
+> **Package contents:** `document-validator-ge-skill.zip` intentionally bundles only `SKILL.md`, `references/scoring-and-guidelines.md`, `references/report-template.md`, and `scripts/extract_pdf_text.py` (excluding local credential scripts like `fetch_drive_file.py`), keeping it compliant with Gemini Agent's credential-free sandbox and skill security scanning.
+
+<a id="install-antigravity"></a>
 ### Method 2: Google Antigravity & Agent Plugins 1.0 Installation
 
 Install as an **Agent Plugins 1.0** plugin so your local agent automatically loads both `skills/document-validator/` and `rules/AGENTS.md`:
