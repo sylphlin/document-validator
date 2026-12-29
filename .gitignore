@@ -9,9 +9,10 @@
 *.swp
 *.swo
 
-# Packaged skill output
+# Packaged skill output & local working artifacts
 dist/
 *.skill
+.document-validator/
 
 # Python
 __pycache__/

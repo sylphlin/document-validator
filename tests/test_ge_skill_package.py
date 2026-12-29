@@ -51,8 +51,12 @@ def test_skill_md_meets_progressive_disclosure_and_has_no_legacy_adk_refs():
         "gcs_state.py",
         "start_async_validation",
         "fetch_drive_file_oauth",
+        "spawn_subtask",
+        "invoke_subagent",
     ):
-        assert legacy_token not in skill_md, f"Found stale legacy ADK reference: {legacy_token}"
+        assert legacy_token not in skill_md, f"Found disallowed platform-specific/legacy reference: {legacy_token}"
+    assert "<WORK_DIR>" in skill_md
+    assert "/tmp/" not in skill_md
 
 
 def test_validate_skill_metadata_rejects_invalid_names():

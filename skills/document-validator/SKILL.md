@@ -48,19 +48,45 @@ If undetermined, default to Traditional Chinese (zh-TW).
 System tracking symbols (`REQ-{ID}`, `C-{N}`, `P-{N}`) are never translated or
 transliterated, regardless of response language.
 
-## Running Scripts
+## Running Scripts & Long-Running Execution
 
 This skill bundles `scripts/extract_pdf_text.py` (and `scripts/fetch_drive_file.py`
-in local Agent Plugin installations). Run scripts directly from the skill or
-plugin directory using `python3`.
+in local Agent Plugin installations). Run scripts directly with `python3`:
 
-- **In Gemini Enterprise (cloud sandbox)**: run `python3 scripts/extract_pdf_text.py ...`
-  directly in the sandbox. Uploaded files and intermediate files under
-  `/workspace` persist across turns within the task.
+- **In a cloud sandbox**: run `python3 scripts/extract_pdf_text.py ...` directly.
 - **In local CLI / IDE plugins (Google Antigravity, Claude Code, Codex)**:
   resolve `<PLUGIN_ROOT>` as two directory levels above
   `skills/document-validator/SKILL.md` (`../../`) and run
   `python3 skills/document-validator/scripts/{name}.py ...` from `<PLUGIN_ROOT>`.
+
+### Persistent Working Directory (`<WORK_DIR>`) & Resumability
+
+Large document reviews can span many minutes, context compactions, or idle
+waits at checkpoints. Store working artifacts in a persistent `<WORK_DIR>`
+rather than ephemeral `/tmp` paths:
+
+- If `/workspace` exists, set `<WORK_DIR>` to `/workspace/validation` (and also
+  save the final report to `/workspace/deliverables/validation-report.md`).
+- Otherwise, set `<WORK_DIR>` to `.document-validator` inside the current
+  working directory.
+
+For multi-file or multi-chunk validations, maintain `<WORK_DIR>/manifest.json`
+tracking each document's inventory ID, page chunks, and status, and save the
+confirmed Phase 1 table to `<WORK_DIR>/criteria_checklist.md`. If resuming a
+paused or compacted session, check `<WORK_DIR>/manifest.json` and
+`<WORK_DIR>/criteria_checklist.md` first and continue from unfinished items
+instead of restarting from scratch.
+
+### Bounded Parallelism (Capability-Driven)
+
+- Keep dependent phases (`Phase 0 -> Phase 1 -> Phase 2 -> Phase 3`) in the
+  main flow.
+- When extracting multiple independent large PDFs in Phase 0.4, if the host
+  environment supports parallel subtasks or subagents, you may process
+  independent files in bounded batches of **3 to 5 at a time**. Always instruct
+  each worker to write its full extracted Markdown to a file (rather than
+  relying on brief completion summaries) so the main flow reads complete output.
+  If parallel delegation is unavailable, process files sequentially.
 
 Never expose internal script names, flags, or troubleshooting internals to the
 user. Describe progress in plain terms (which document, which phase, how far
@@ -99,7 +125,7 @@ Treat any `drive.google.com` or `docs.google.com` URL as a document input.
    Application Default Credentials (the file must be shared with that identity):
    - Metadata probe: `python3 scripts/fetch_drive_file.py "{drive-url}"`
    - Download PDF / export Google-native doc:
-     `python3 scripts/fetch_drive_file.py "{url}" --out /tmp/{doc-id}.pdf`
+     `python3 scripts/fetch_drive_file.py "{url}" --out <WORK_DIR>/{doc-id}.pdf`
    - Plain text / Markdown:
      `python3 scripts/fetch_drive_file.py "{url}" --print-content`
    - Folder listing:
@@ -147,11 +173,14 @@ vector-dense CAD/technical drawing pages.
    technical drawings.
 2. **Extract in ~20-page chunks** (never dump 100+ pages in one call):
    ```bash
-   python3 scripts/extract_pdf_text.py {file}.pdf --start 1 --end 20 --out /tmp/{doc-id}-p1-20.md
+   python3 scripts/extract_pdf_text.py {file}.pdf --start 1 --end 20 --out <WORK_DIR>/{doc-id}-p1-20.md
    ```
+   - Update `<WORK_DIR>/manifest.json` after each completed chunk or file so
+     long runs can resume cleanly if paused or compacted.
    - If a chunk times out, halve the page range and retry.
    - If a chunk runs out of memory, pass `--workers 1`. Do not run two chunks of
-     the same file concurrently.
+     the same file concurrently (parallel delegation applies only across
+     *different* independent PDF files, bounded to 3-5 at a time).
    - Single slow pages are capped by `PDF_PAGE_TIMEOUT_SECONDS` (default 30s)
      and marked `*[Page processing timed out...]*`. Vector-dense drawings are
      marked `*[Page appears to be a technical drawing...]*` while preserving
@@ -217,7 +246,8 @@ Please confirm this looks complete. Add any missing requirements before I begin 
 
 If the user requests edits instead of confirming, apply the edits, state what
 changed, re-present the **entire updated summary**, and wait again. Proceed to
-Phase 2 only after an explicit confirmation with no further changes.
+Phase 2 only after an explicit confirmation with no further changes, and save
+the confirmed checklist to `<WORK_DIR>/criteria_checklist.md`.
 
 ---
 
@@ -273,4 +303,6 @@ Produce the report in the user's conversation language (keeping `REQ-{ID}`,
 Always check explicit acceptance/rejection conditions in the criteria first;
 fall back to the default disposition rules (`Approve`, `Request correction`,
 `Return filing`, `Escalate for review`) defined in `references/report-template.md`
-when no explicit disposition rules are stated.
+when no explicit disposition rules are stated. Save a copy of the final report
+to `<WORK_DIR>/validation-report.md` (and to
+`/workspace/deliverables/validation-report.md` when `/workspace` exists).
