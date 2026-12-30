@@ -183,3 +183,81 @@ def test_extract_page_markdown_falls_through_to_pdfplumber_when_not_drawing(pdf_
     assert md == "normal paragraph text"
     assert likely_scanned is False
     assert n_tables == 0
+
+
+def _write_minimal_two_page_pdf(pdf_path: Path) -> None:
+    """Create a valid minimal 2-page PDF (page 1 has text, page 2 is blank)."""
+    objects = []
+
+    def add_obj(body: bytes) -> int:
+        objects.append(body)
+        return len(objects)
+
+    catalog_id = add_obj(b"<< /Type /Catalog /Pages 2 0 R >>")
+    pages_id = add_obj(b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+    page1_id = add_obj(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>"
+    )
+    page2_id = add_obj(
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>"
+    )
+    _ = (catalog_id, pages_id, page1_id, page2_id)
+    add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    stream1 = b"BT /F1 12 Tf 72 720 Td (Article 1 Mandatory Compliance Requirement Checked) Tj ET"
+    add_obj(b"<< /Length " + str(len(stream1)).encode() + b" >>\nstream\n" + stream1 + b"\nendstream")
+    stream2 = b""
+    add_obj(b"<< /Length 0 >>\nstream\n" + stream2 + b"\nendstream")
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode())
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode())
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode())
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode()
+    )
+    pdf_path.write_bytes(bytes(out))
+
+
+def test_detect_backend_falls_back_to_pdfminer(pdf_module, monkeypatch):
+    assert pdf_module.detect_backend() == "pdfplumber"
+
+    monkeypatch.setattr(pdf_module, "pdfplumber", None)
+    assert pdf_module.detect_backend() == "pdfminer"
+
+    monkeypatch.setattr(pdf_module, "_pdfminer_extract_pages", None)
+    with pytest.raises(RuntimeError, match="No supported PDF library found"):
+        pdf_module.detect_backend()
+
+
+def test_pdfminer_fallback_extracts_text_and_flags_blank_page(pdf_module, monkeypatch, tmp_path):
+    pdf_path = tmp_path / "sample.pdf"
+    _write_minimal_two_page_pdf(pdf_path)
+
+    monkeypatch.setattr(pdf_module, "pdfplumber", None)
+    monkeypatch.setattr(pdf_module, "pdfium", None)
+
+    assert pdf_module.detect_backend() == "pdfminer"
+    assert pdf_module.get_pdf_page_count(str(pdf_path), "pdfminer") == 2
+
+    results = pdf_module.process_pages_with_pdfminer(str(pdf_path), [1, 2])
+    md1, scanned1, tables1 = results[1]
+    md2, scanned2, tables2 = results[2]
+
+    assert "Article 1 Mandatory Compliance Requirement Checked" in md1
+    assert scanned1 is False
+    assert tables1 == 0
+
+    assert "No extractable text" in md2
+    assert scanned2 is True
+    assert tables2 == 0

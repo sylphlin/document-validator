@@ -160,21 +160,21 @@ validation begins.
 
 ### 0.4 Extracting Text from PDF Documents
 
-Always use `scripts/extract_pdf_text.py` for PDF extraction rather than ad-hoc
-parsing. It preserves page boundaries (`## Page N`), renders tables as Markdown
-tables, flags likely scanned pages, and uses a compiled fast path for
-vector-dense CAD/technical drawing pages.
+1. **Preferred path (bundled script when files are accessible on disk):**
+   Use `scripts/extract_pdf_text.py` whenever the uploaded or local PDF path is
+   readable from the sandbox or local filesystem. It preserves page boundaries
+   (`## Page N`), flags likely scanned pages, uses `pdfplumber` + `pypdfium2`
+   (Markdown tables + CAD drawing fast path) when installed, and automatically
+   falls back to `pdfminer.six` in minimal sandboxes.
 
-1. **Scan first**:
-   ```bash
-   python3 scripts/extract_pdf_text.py {file}.pdf --summary-only
-   ```
-   This reports page count, table count, and pages flagged as scanned or
-   technical drawings.
-2. **Extract in ~20-page chunks** (never dump 100+ pages in one call):
-   ```bash
-   python3 scripts/extract_pdf_text.py {file}.pdf --start 1 --end 20 --out <WORK_DIR>/{doc-id}-p1-20.md
-   ```
+   - **Scan first**:
+     ```bash
+     python3 scripts/extract_pdf_text.py {file}.pdf --summary-only
+     ```
+   - **Extract in ~20-page chunks** (never dump 100+ pages in one call):
+     ```bash
+     python3 scripts/extract_pdf_text.py {file}.pdf --start 1 --end 20 --out <WORK_DIR>/{doc-id}-p1-20.md
+     ```
    - Update `<WORK_DIR>/manifest.json` after each completed chunk or file so
      long runs can resume cleanly if paused or compacted.
    - If a chunk times out, halve the page range and retry.
@@ -186,6 +186,20 @@ vector-dense CAD/technical drawing pages.
      marked `*[Page appears to be a technical drawing...]*` while preserving
      extracted captions/titles/notes. Trust either marker immediately; do not
      re-extract the same page to verify.
+
+2. **Graceful fallback (when uploaded files are not mounted to the script sandbox or the script cannot run):**
+   - **NEVER abandon the `document-validator` 4-phase workflow** and **NEVER
+     hand off the review to a generic file/coding agent in a way that drops
+     this skill's checklist, scoring, and report rules.**
+   - Instead, read the attached PDFs directly using your native document/PDF
+     reading capability (or platform-injected attachment content) and execute
+     the full workflow unchanged: `Phase 0 Inventory -> Phase 1 Criteria
+     Checklist & User Confirmation Checkpoint -> Phase 2 Scoring &
+     Indeterminate Rules -> Phase 3 Standard Report`.
+   - Note briefly in the report that native document reading was used (rather
+     than scripted extraction), and flag dense tables, low-resolution scans, or
+     complex drawings for manual review whenever text cannot be verified with
+     certainty.
 
 ---
 

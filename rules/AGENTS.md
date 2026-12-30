@@ -7,9 +7,11 @@ When executing tasks or skills from this plugin, follow these operational rules:
   reference files (`skills/document-validator/references/*.md`) are read-only
   tools. Do not edit or patch them during a validation run.
 - Do not write ad-hoc temporary Python scripts to parse PDFs or fetch Google
-  Drive files; always use the bundled `extract_pdf_text.py` (and the host
-  platform's Drive connector, or `fetch_drive_file.py` when running locally
-  without a Drive connector).
+  Drive files; use the bundled `extract_pdf_text.py` when PDF files are
+  accessible on disk (it supports both `pdfplumber`/`pypdfium2` and a
+  `pdfminer.six` fallback). If the host sandbox does not mount uploaded PDFs
+  for script execution, fall back to native document reading and still enforce
+  the complete 4-phase workflow without handing off or dropping the rules.
 - Resolve `<PLUGIN_ROOT>` as two directory levels above
   `skills/document-validator/SKILL.md` (`../../`, for example
   `~/.gemini/config/plugins/document-validator`) and run scripts directly with
