@@ -13,6 +13,12 @@ drive = [
     "google-auth>=2.0.0",
     "google-api-python-client>=2.0.0",
 ]
+adk = [
+    "google-adk[gcp]>=2.0.0",
+    "google-cloud-storage>=2.0.0",
+    "google-auth>=2.0.0",
+    "google-api-python-client>=2.0.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.12",

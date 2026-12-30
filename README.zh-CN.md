@@ -11,11 +11,11 @@
 
 ![Document Processing Framework](images/workflow.png)
 
-`document-validator` 是一款面向 **Agent-as-Runtime** 架构设计的文档合规核查 Skill 与 Plugin，可直接作为零部署 Skill 压缩包上传至 **Gemini Enterprise（Gemini Agent）**，也可作为 **Agent Plugins 1.0** 插件安装于 **Google Antigravity**（或其他兼容客户端）。给定**核查标准文档**（法规、招标规范、评审委员会意见或内部检查清单）与**待核查文档**（申请书、投标书、项目方案），它会系统性地逐条检查每一项要求是否得到满足。
+`document-validator` 是一款以单一 **Agent Skills** 来源（`skills/document-validator/`）为核心设计的文档合规核查 Skill 与 Plugin，可直接作为零部署 Skill 压缩包上传至 **Gemini Enterprise（Gemini Agent）**，也可作为 **Agent Plugins 1.0** 插件安装于 **Google Antigravity**（或其他兼容客户端），并提供精简的 **ADK 2.x 桥接层（`adk-bridge/`）** 支持 **旧版项目型 Gemini Enterprise（Classic Gemini Enterprise / GCP Project）**。给定**核查标准文档**（法规、招标规范、评审委员会意见或内部检查清单）与**待核查文档**（申请书、投标书、项目方案），它会系统性地逐条检查每一项要求是否得到满足。
 
 它不只是做关键词匹配，而是先提取结构化核查清单并与用户确认，再逐项评分并生成可追溯、附证据出处的审核报告，清晰标示符合、部分符合、缺失与无法判定条目，让审核人员无需逐页阅读即可立即采取行动。
 
-> **快速开始：** [Gemini Enterprise 安装指南（零部署上传 Skill）](#install-gemini-enterprise) | [Google Antigravity 安装指南（Agent Plugins 1.0）](#install-antigravity)
+> **快速开始：** [Gemini Enterprise（零部署上传 Skill）](#install-gemini-enterprise) | [Google Antigravity（Agent Plugins 1.0）](#install-antigravity) | [旧版项目型 Gemini Enterprise（ADK 2.x Bridge）](#install-classic-ge)
 
 ---
 
@@ -205,22 +205,33 @@ document-validator/
 │           └── fetch_drive_file.py         # 本地 Google Drive 回退脚本（ADC；不打包进 GE 上传包）
 ├── scripts/
 │   └── build_ge_skill_zip.py               # 打包并校验 Gemini Enterprise 上传用 Skill .zip
+├── adk-bridge/                             # 旧版项目型 Gemini Enterprise 用精简 ADK 2.x 桥接层
+│   ├── agent/
+│   │   ├── __init__.py                     # 导出 ADK App（含 SaveFilesAsArtifactsPlugin）与 root_agent
+│   │   └── agent.py                        # SkillToolset + Artifact 感知 PDF 提取薄层包装
+│   ├── requirements.txt                    # Vertex AI Agent Engine 运行时依赖
+│   └── deploy.sh                           # 部署时动态打包 skills/document-validator/ 并发布至 Agent Engine
 ├── tests/
+│   ├── test_adk_bridge.py                  # ADK 2.x 桥接层、Artifact PDF 工具与 AgentLoader 加载测试
 │   ├── test_extract_pdf_text.py            # PDF/CAD 提取与单页超时单元测试
 │   └── test_ge_skill_package.py            # Gemini Enterprise Skill .zip 规格校验测试
 ├── setup.sh                                # 本地 Antigravity / CLI 插件 Python 依赖安装脚本
-└── pyproject.toml                          # 本地开发依赖与 pytest 配置
+└── pyproject.toml                          # 本地开发与可选 ADK 依赖及 pytest 配置
 ```
 
-本仓库采用单一 SSOT 的 **Agent-as-Runtime** 设计，同时兼容 **[Agent Plugins 1.0](https://agent-plugins.org/specification)** 与 **[Agent Skills](https://agentskills.io/specification)**：
+本仓库采用单一 SSOT 设计，同时兼容 **[Agent Plugins 1.0](https://agent-plugins.org/specification)** 与 **[Agent Skills](https://agentskills.io/specification)**：
 1. **Gemini Enterprise（Gemini Agent）**：直接在 Gemini Agent 的托管云端沙盒中运行（预装 `pdfplumber`、`pypdfium2`、持久化 `/workspace`、原生 Google Drive Connector 与后台长时任务），无需编写 ADK wrapper 或额外云端部署。
 2. **Google Antigravity 与本地 CLI 客户端**：直接将整个仓库作为 Agent Plugins 1.0 插件安装加载（`plugin.json` + `rules/AGENTS.md` + `skills/document-validator/`）。
+3. **旧版项目型 Gemini Enterprise（GCP Project）**：通过 `adk-bridge/` 的薄层 ADK 2.x 包装（`SkillToolset` + `SaveFilesAsArtifactsPlugin`）部署至 Vertex AI Agent Engine，部署时动态复制 `skills/document-validator/`，Git 仓库内不保留重复的 skill 镜像目录。
 
 ## 测试与打包
 
 ```bash
 # 运行单元测试与打包规格校验
 pytest -v
+
+# 通过 uv 运行包含 ADK 2.x 桥接层的完整测试
+uv run --extra adk --extra dev pytest -v
 
 # 生成并校验 Gemini Enterprise 上传包 dist/document-validator-ge-skill.zip
 python3 scripts/build_ge_skill_zip.py
@@ -236,6 +247,7 @@ python3 scripts/build_ge_skill_zip.py
 | :--- | :--- | :--- | :--- |
 | **方式一：Gemini Enterprise（Gemini Agent）** | 云端托管 SaaS（零部署） | 上传 `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
 | **方式二：Google Antigravity & Agent Plugins 1.0** | 本地 Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI 对话 |
+| **方式三：旧版项目型 Gemini Enterprise（GCP Project）** | Vertex AI Agent Engine（ADK 2.x Bridge） | `uv sync --extra adk` + `./adk-bridge/deploy.sh` | Classic Gemini Enterprise App |
 
 <a id="install-gemini-enterprise"></a>
 ### 方式一：Gemini Enterprise（Gemini Agent）直接上传 Skill
@@ -295,4 +307,33 @@ cd ~/.gemini/config/plugins/document-validator
 ./setup.sh --no-drive
 ```
 
-> **旧版 ADK / Vertex AI Agent Engine 部署归档**：如果你的场景需要独立托管的 ADK 服务（例如外部 Webhook 无人触发或独立 Service Account 隔离），请参考归档于 [`legacy/ge-adk`](https://github.com/sylphlin/document-validator/tree/legacy/ge-adk) 分支（`v1.0.0-ge` tag）的旧版实现。
+> **旧版 ADK v1 归档**：若需要早期 v1 的独立 ADK 实现（自建 GCS 状态存储桶、后台任务轮询与手动 Skill 加载器），请参考归档于 [`legacy/ge-adk`](https://github.com/sylphlin/document-validator/tree/legacy/ge-adk) 分支（`v1.0.0-ge` tag）的历史版本。
+
+<a id="install-classic-ge"></a>
+### 方式三：旧版项目型 Gemini Enterprise（GCP Project / ADK 2.x Bridge）
+
+如果你的组织使用的是部署在 GCP 项目内的 **Classic Gemini Enterprise**（而非新版托管 SaaS 的 Gemini Agent），直接上传 Skill `.zip` 时，附带 PDF 的解析请求可能会被路由到独立的通用文件分析子代理，导致无法完整共享 `SKILL.md` 流程与 `references/` 评分及报告模板。
+
+`adk-bridge/` 通过精简的 **ADK 2.x** 代理部署至 **Vertex AI Agent Engine** 并注册回 Classic Gemini Enterprise，让单个代理同时掌控完整 Skill 规则与上传 PDF：
+- **单一事实来源（零重复镜像）**：`adk-bridge/agent/agent.py` 通过 ADK 2.x 原生 `SkillToolset` 直接加载 `skills/document-validator/`（`SKILL.md` + `references/`），`adk-bridge/deploy.sh` 仅在部署时动态组装临时目录。
+- **大幅简化基础设施并支持大文件链接**：使用 ADK 内置 `SaveFilesAsArtifactsPlugin` 与轻量 `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` 工具直接对接 `extract_pdf_text.py`，同时支持对话附件（总计小于 24 MiB，受限于 Vertex AI Agent Engine 32 MiB 请求上限）、`gs://bucket/file.pdf` 路径与 Google Drive 链接（超过 24 MiB 的大型 PDF 建议直接提供链接），无需 v1 时期的自建 GCS session state 或异步轮询代码。
+
+#### 前置条件
+- 已启用 Vertex AI API、Cloud Storage API 与 Classic Gemini Enterprise 的 GCP 项目。
+- 本地已完成 `gcloud auth login` 与 `gcloud auth application-default login`。
+- Python 3.11+（配合 `uv` 或 `pip`）。
+
+#### 部署与注册步骤
+```bash
+# 1. 安装 ADK 2.x 可选依赖
+uv sync --extra adk
+# （或使用：pip install -e ".[adk]"）
+
+# 2. 先以 dry-run 预览打包与部署命令
+./adk-bridge/deploy.sh --project <PROJECT_ID> --region us-central1 --ge <GE_APP_ID> --dry-run
+
+# 3. 部署至 Vertex AI Agent Engine 并注册到 Classic Gemini Enterprise
+./adk-bridge/deploy.sh --project <PROJECT_ID> --region us-central1 --ge <GE_APP_ID>
+```
+
+> 若只需部署到 Vertex AI Agent Engine，可加上 `--skip-ge`；若要原地更新已有实例，可指定 `-e <AGENT_ENGINE_ID>`。模型与资源参数（`MODEL`、`MODEL_LOCATION`、`THINKING_LEVEL`、`AGENT_CPU`、`AGENT_MEMORY`）均可在根目录 `.env` 中配置。

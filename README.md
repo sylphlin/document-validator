@@ -11,11 +11,11 @@
 
 ![Document Processing Framework](images/workflow.png)
 
-`document-validator` is a document conformance skill and plugin built for the **Agent-as-Runtime** architecture. It runs directly on **Gemini Enterprise (Gemini Agent)** as a zero-deploy Skill package and on **Google Antigravity** (or other Agent Plugins 1.0 clients) as a local plugin. Given **Criteria Documents** (what defines the requirements: a regulation, tender specification, review-committee comments, or internal checklist) and **Pending Documents** (the application, bid, or project plan being checked), it systematically verifies whether every requirement is addressed.
+`document-validator` is a document conformance skill and plugin built around a single **Agent Skills** source of truth (`skills/document-validator/`). It runs directly on **Gemini Enterprise (Gemini Agent)** as a zero-deploy Skill package, on **Google Antigravity** (or other Agent Plugins 1.0 clients) as a local plugin, and on **Classic Gemini Enterprise (GCP Project)** via a thin ADK 2.x bridge (`adk-bridge/`). Given **Criteria Documents** (what defines the requirements: a regulation, tender specification, review-committee comments, or internal checklist) and **Pending Documents** (the application, bid, or project plan being checked), it systematically verifies whether every requirement is addressed.
 
 The agent does not simply scan for keywords. It builds a structured criteria checklist, confirms it with you, scores each requirement against the pending documents, and produces a defensible audit report showing what is compliant, partial, missing, or indeterminate so reviewers can act immediately without reading every page themselves.
 
-> **Quick Start:** [Install on Gemini Enterprise (zero-deploy Skill upload)](#install-gemini-enterprise) | [Install on Google Antigravity (Agent Plugins 1.0)](#install-antigravity)
+> **Quick Start:** [Gemini Enterprise (zero-deploy Skill upload)](#install-gemini-enterprise) | [Google Antigravity (Agent Plugins 1.0)](#install-antigravity) | [Classic Gemini Enterprise (ADK 2.x Bridge)](#install-classic-ge)
 
 ---
 
@@ -211,22 +211,33 @@ document-validator/
 │           └── fetch_drive_file.py         # Local Google Drive fallback (ADC; excluded from GE zip)
 ├── scripts/
 │   └── build_ge_skill_zip.py               # Builds & validates Gemini Enterprise uploadable Skill zip
+├── adk-bridge/                             # Thin ADK 2.x bridge for Classic Gemini Enterprise (GCP Project)
+│   ├── agent/
+│   │   ├── __init__.py                     # Exports ADK App (with SaveFilesAsArtifactsPlugin) & root_agent
+│   │   └── agent.py                        # SkillToolset + Artifact-aware PDF extraction wrapper
+│   ├── requirements.txt                    # Vertex AI Agent Engine runtime dependencies
+│   └── deploy.sh                           # Dynamically stages skills/document-validator/ & deploys to Agent Engine
 ├── tests/
+│   ├── test_adk_bridge.py                  # ADK 2.x bridge, Artifact PDF tool & AgentLoader staging tests
 │   ├── test_extract_pdf_text.py            # PDF/CAD extraction & timeout unit tests
 │   └── test_ge_skill_package.py            # Gemini Enterprise Skill zip format & spec validation tests
 ├── setup.sh                                # Local Python dependency setup for Antigravity / CLI plugins
-└── pyproject.toml                          # Local dev dependencies and pytest configuration
+└── pyproject.toml                          # Local dev & optional ADK dependencies and pytest configuration
 ```
 
-This repository follows a single-SSOT **Agent-as-Runtime** design compliant with both **[Agent Plugins 1.0](https://agent-plugins.org/specification)** and **[Agent Skills](https://agentskills.io/specification)**:
+This repository follows a single-SSOT design compliant with both **[Agent Plugins 1.0](https://agent-plugins.org/specification)** and **[Agent Skills](https://agentskills.io/specification)**:
 1. **Gemini Enterprise (Gemini Agent)**: Runs the skill directly inside Gemini Agent's managed cloud sandbox (preinstalled with `pdfplumber` and `pypdfium2`, persistent `/workspace`, native Google Drive connector, and native long-running tasks) with zero ADK wrapper or deployment required.
 2. **Google Antigravity & Local CLI Clients**: Loads the full repository directly as an Agent Plugins 1.0 plugin (`plugin.json` + `rules/AGENTS.md` + `skills/document-validator/`).
+3. **Classic Gemini Enterprise (GCP Project)**: Uses the thin `adk-bridge/` wrapper (ADK 2.x `SkillToolset` + `SaveFilesAsArtifactsPlugin`) on Vertex AI Agent Engine, staging `skills/document-validator/` dynamically at deploy time with zero duplicated skill mirrors in Git.
 
 ## Testing & Packaging
 
 ```bash
 # Run unit and package-compliance tests
 pytest -v
+
+# Run full suite including ADK 2.x bridge tests (via uv)
+uv run --extra adk --extra dev pytest -v
 
 # Build and validate dist/document-validator-ge-skill.zip for Gemini Enterprise upload
 python3 scripts/build_ge_skill_zip.py
@@ -240,8 +251,9 @@ Select the setup path matching your environment:
 
 | Method | Target Environment | How to Install | Primary Interface |
 | :--- | :--- | :--- | :--- |
-| **Method 1: Gemini Enterprise (Gemini Agent)** | Cloud Managed SaaS (zero deployment) | Upload `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
+| **Method 1: Gemini Enterprise (Gemini Agent)** | Managed SaaS (zero deployment) | Upload `document-validator-ge-skill.zip` | Gemini Enterprise Web / Mobile |
 | **Method 2: Google Antigravity & Agent Plugins 1.0** | Local Antigravity IDE / CLI | `git clone` + `./setup.sh` | Antigravity IDE / CLI chat |
+| **Method 3: Classic Gemini Enterprise (GCP Project)** | Vertex AI Agent Engine (ADK 2.x Bridge) | `uv sync --extra adk` + `./adk-bridge/deploy.sh` | Classic Gemini Enterprise App |
 
 <a id="install-gemini-enterprise"></a>
 ### Method 1: Gemini Enterprise (Gemini Agent) Skill Upload
@@ -301,4 +313,33 @@ cd ~/.gemini/config/plugins/document-validator
 ./setup.sh --no-drive
 ```
 
-> **Legacy ADK / Vertex AI Agent Engine Deployment:** If you specifically need the previous standalone ADK deployment on Vertex AI Agent Engine (for example, headless webhook triggers or dedicated service-account isolation), refer to the archived [`legacy/ge-adk`](https://github.com/sylphlin/document-validator/tree/legacy/ge-adk) branch (`v1.0.0-ge` tag).
+> **Legacy ADK v1 Archive:** If you need the earlier v1 standalone ADK implementation (custom GCS state bucket, background job polling, and manual skill loader), refer to the archived [`legacy/ge-adk`](https://github.com/sylphlin/document-validator/tree/legacy/ge-adk) branch (`v1.0.0-ge` tag).
+
+<a id="install-classic-ge"></a>
+### Method 3: Classic Gemini Enterprise (GCP Project / ADK 2.x Bridge)
+
+If your organization runs **Classic Gemini Enterprise** provisioned inside a Google Cloud Project (rather than the newer managed Gemini Agent SaaS runtime), uploading a raw Skill `.zip` can cause uploaded PDF queries to be routed to a separate generic file-analysis subagent that does not share the full `SKILL.md` workflow and reference templates.
+
+`adk-bridge/` solves this cleanly by deploying a single thin **ADK 2.x** agent to **Vertex AI Agent Engine** and registering it with your Classic Gemini Enterprise app:
+- **Zero Skill Duplication**: `adk-bridge/agent/agent.py` loads `skills/document-validator/` directly through ADK 2.x's native `SkillToolset` (`SKILL.md` + `references/`), and `adk-bridge/deploy.sh` stages those files into a temporary directory at deploy time.
+- **Direct Uploaded PDF Access & Large-File Links**: `SaveFilesAsArtifactsPlugin` + lightweight `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` tools pass chat attachments (< 24 MiB total, Vertex AI Agent Engine's 32 MiB inline request limit), `gs://bucket/file.pdf` URIs, or Google Drive links (for large PDFs > 24 MiB) directly to `extract_pdf_text.py` without custom GCS session stores or async polling boilerplate.
+
+#### Prerequisites
+- A Google Cloud Project with Vertex AI API, Cloud Storage API, and Classic Gemini Enterprise enabled.
+- `gcloud` authenticated (`gcloud auth login` and `gcloud auth application-default login`).
+- Python 3.11+ with `uv` or `pip`.
+
+#### Deploy & Register
+```bash
+# 1. Install ADK 2.x optional dependencies
+uv sync --extra adk
+# (or: pip install -e ".[adk]")
+
+# 2. Preview staging and deployment commands
+./adk-bridge/deploy.sh --project <PROJECT_ID> --region us-central1 --ge <GE_APP_ID> --dry-run
+
+# 3. Deploy to Vertex AI Agent Engine and register with Classic Gemini Enterprise
+./adk-bridge/deploy.sh --project <PROJECT_ID> --region us-central1 --ge <GE_APP_ID>
+```
+
+> Use `--skip-ge` to deploy only to Vertex AI Agent Engine, or `-e <AGENT_ENGINE_ID>` to update an existing Agent Engine instance in place. Configurable environment variables (`MODEL`, `MODEL_LOCATION`, `THINKING_LEVEL`, `AGENT_CPU`, `AGENT_MEMORY`) can be placed in a local `.env` file.
