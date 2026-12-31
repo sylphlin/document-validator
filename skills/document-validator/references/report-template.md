@@ -3,8 +3,12 @@
 Load this reference during **Phase 3: Report Generation**.
 
 Produce the entire report in the user's conversation language while keeping
-system tracking IDs (`REQ-{ID}`, `C-{N}`, `P-{N}`) untranslated. Stream long
-reports section by section with brief transitions so progress stays visible.
+system tracking IDs (`REQ-{ID}`, `C-{N}`, `P-{N}`) untranslated. Render the
+report as standard Markdown (never wrap the report inside a fenced code block).
+When the host supports openable Markdown deliverables or artifacts, write the
+full report to `validation-report.md` and present a concise Executive Summary
+with key highlights in chat; in chat-only runtimes, stream the full report
+inline section by section.
 
 ---
 

@@ -40,11 +40,9 @@ it `N/A` and exclude it from compliance-rate calculations.
 ## 3. Source Tracking
 
 Record every document and location where evidence was found using the Phase 0
-inventory IDs:
+inventory IDs (formatted as normal Markdown, never in a code block):
 
-```text
-REQ-{ID}: evidence found in [P-1] Section 3.2 and [P-3] p.7
-```
+> `REQ-{ID}`: evidence found in `[P-1]` Section 3.2 and `[P-3]` p.7
 
 List all sources when a requirement is satisfied across multiple documents. When
 no evidence exists anywhere, write `not found in any pending document`.
@@ -54,18 +52,15 @@ no evidence exists anywhere, write `not found in any pending document`.
 ## 4. Handling Ambiguous Cases
 
 When pending documents partially or ambiguously address a requirement, document
-the reasoning inline:
+the reasoning inline using normal Markdown bullets (never inside a code block):
 
-```text
-[Ambiguous match] REQ-{ID}: {requirement description}
-
-Source: [P-{N}] {section or page reference}
-Matched passage: "{quoted text from the pending documents}"
-Score: {X}% - {label, or "Indeterminate" if flagged below}
-Rationale: {what is covered and what is missing}
-Interpretation applied: {explain any reasonable interpretation used}
-Flag for manual review: {yes/no - explain if yes}
-```
+- **[Ambiguous match] `REQ-{ID}`**: {requirement description}
+  - **Source**: `[P-{N}]` {section or page reference}
+  - **Matched passage**: "{quoted text from the pending documents}"
+  - **Score**: {X}% - {label, or "Indeterminate" if flagged below}
+  - **Rationale**: {what is covered and what is missing}
+  - **Interpretation applied**: {explain any reasonable interpretation used}
+  - **Flag for manual review**: {yes/no - explain if yes}
 
 If **Flag for manual review** is `yes`, the score MUST be `Indeterminate`, never
 a numeric percentage.

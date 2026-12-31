@@ -59,6 +59,10 @@ def test_skill_md_meets_progressive_disclosure_and_has_no_legacy_adk_refs():
     assert "/tmp/" not in skill_md
     assert "pdfminer.six" in skill_md
     assert "NEVER abandon the `document-validator` 4-phase workflow" in skill_md
+    assert "criteria-checklist.md" in skill_md
+    assert "validation-report.md" in skill_md
+    assert "Document inventory confirmed." not in skill_md
+    assert "Criteria Checklist ready." not in skill_md
 
 
 def test_validate_skill_metadata_rejects_invalid_names():

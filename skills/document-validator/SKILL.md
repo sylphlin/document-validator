@@ -63,19 +63,43 @@ in local Agent Plugin installations). Run scripts directly with `python3`:
 
 Large document reviews can span many minutes, context compactions, or idle
 waits at checkpoints. Store working artifacts in a persistent `<WORK_DIR>`
-rather than ephemeral `/tmp` paths:
+rather than ephemeral paths:
 
-- If `/workspace` exists, set `<WORK_DIR>` to `/workspace/validation` (and also
-  save the final report to `/workspace/deliverables/validation-report.md`).
+- If `/workspace` exists, set `<WORK_DIR>` to `/workspace/validation`.
 - Otherwise, set `<WORK_DIR>` to `.document-validator` inside the current
   working directory.
 
 For multi-file or multi-chunk validations, maintain `<WORK_DIR>/manifest.json`
-tracking each document's inventory ID, page chunks, and status, and save the
-confirmed Phase 1 table to `<WORK_DIR>/criteria_checklist.md`. If resuming a
-paused or compacted session, check `<WORK_DIR>/manifest.json` and
-`<WORK_DIR>/criteria_checklist.md` first and continue from unfinished items
-instead of restarting from scratch.
+tracking each document's inventory ID, page chunks, and status, and keep
+`<WORK_DIR>/criteria-checklist.md` updated. If resuming a paused or compacted
+session, check `<WORK_DIR>/manifest.json` and `<WORK_DIR>/criteria-checklist.md`
+first and continue from unfinished items instead of restarting from scratch.
+
+### Deliverables & Output Presentation
+
+Keep formatting clean and consistent across cloud sandboxes, IDEs, and
+chat-only runtimes:
+
+- **Standard Markdown only (no plain-text code blocks)**: Always format
+  document inventories, checkpoint summaries, tables, and reports in normal
+  Markdown (headings, bullet lists, bold labels, and tables). Never wrap
+  user-facing text, inventories, or summaries inside fenced code blocks.
+- **Openable `.md` deliverables (`criteria-checklist.md` and
+  `validation-report.md`)**:
+  - If `/workspace` exists, write user-facing deliverables to
+    `/workspace/deliverables/` (`criteria-checklist.md` at Phase 1 Checkpoint,
+    `validation-report.md` at Phase 3) so the UI surfaces clickable review
+    cards.
+  - Otherwise, if the host client supports user-facing Markdown artifacts or
+    clickable local file links, save `criteria-checklist.md` and
+    `validation-report.md` as user-facing Markdown artifacts (or inside
+    `<WORK_DIR>/`) and link them in chat.
+  - Whenever an openable `.md` deliverable is surfaced, keep the chat message
+    concise (clean summary + key highlights + pointer to open the `.md` file)
+    instead of duplicating wide tables or full walls of text in the narrow chat
+    column.
+  - If the host is chat-only with no file/artifact viewer, render the complete
+    Markdown checklist table and full report inline in chat.
 
 ### Bounded Parallelism (Capability-Driven)
 
@@ -138,19 +162,15 @@ inventory (for example `[P-2] financial_statement.pdf (fetched from Google Drive
 ### 0.2 Build the Document Inventory
 
 Ask the user to confirm all documents and their roles if ambiguous, then confirm
-the inventory with short tracking IDs:
+the inventory with short tracking IDs using normal Markdown bullets (never wrap
+in a code block):
 
-```text
-Document inventory confirmed.
-
-Criteria Documents:
-  [C-1] {name} - primary criteria document
-  [C-2] {name} - {role}
-
-Pending Documents:
-  [P-1] {name} - main pending document
-  [P-2] {name} - {role}
-```
+- **Criteria Documents**:
+  - `[C-1]` {name} - primary criteria document
+  - `[C-2]` {name} - {role}
+- **Pending Documents**:
+  - `[P-1]` {name} - main pending document
+  - `[P-2]` {name} - {role}
 
 ### 0.3 Check for Unstructured Documents
 
@@ -240,28 +260,35 @@ example review-committee comments).
 
 ### 1.3 Checkpoint: Confirm Criteria Checklist
 
-Present a summary and **wait for explicit user confirmation** before starting
-Phase 2:
+Before waiting for confirmation, save the complete Document Inventory and full
+multi-column Criteria Checklist table (`§1.2`) to `criteria-checklist.md` (in
+`/workspace/deliverables/` or as a user-facing Markdown artifact, plus
+`<WORK_DIR>/criteria-checklist.md` for resumability).
 
-```text
-Criteria Checklist ready.
+Present the checkpoint summary in normal Markdown (never inside a code block)
+and **wait for explicit user confirmation** before starting Phase 2:
 
-Total requirements extracted: {N}
-  Disqualifying: {N}  (failure on any triggers immediate Return filing)
-  Mandatory:     {N}
-  Conditional:   {N}
-  Advisory:      {N}
+- **Summary counts**: total extracted requirements broken down by
+  `Disqualifying` (failure on any triggers immediate Return filing),
+  `Mandatory`, `Conditional`, and `Advisory`.
+- **Disqualifying conditions found in criteria**: Yes (list them) or No
+  (default rules apply).
+- **Required terminology**: key statutory or domain terms extracted from the
+  criteria.
+- **Checklist display**:
+  - When `criteria-checklist.md` is surfaced as an openable deliverable/artifact,
+    show a compact 3-column preview (`ID | Type | Requirement`) in chat if there
+    are 15 or fewer items, and direct the user to open `criteria-checklist.md`
+    for all columns (`Source`, `Proposed by`, `Check method`, `Trigger`).
+  - In chat-only runtimes with no deliverable viewer, display the full
+    multi-column Criteria Checklist table inline in chat.
+- Ask the user to confirm the checklist is complete or request edits before
+  scoring begins.
 
-Disqualifying conditions found in criteria: {Yes - list them / No - default rules apply}
-Required terminology: {list}
-
-Please confirm this looks complete. Add any missing requirements before I begin scoring.
-```
-
-If the user requests edits instead of confirming, apply the edits, state what
-changed, re-present the **entire updated summary**, and wait again. Proceed to
-Phase 2 only after an explicit confirmation with no further changes, and save
-the confirmed checklist to `<WORK_DIR>/criteria_checklist.md`.
+If the user requests edits instead of confirming, apply the edits, overwrite
+`criteria-checklist.md` in place, state what changed, re-present the updated
+summary, and wait again. Proceed to Phase 2 only after an explicit confirmation
+with no further changes.
 
 ---
 
@@ -317,6 +344,15 @@ Produce the report in the user's conversation language (keeping `REQ-{ID}`,
 Always check explicit acceptance/rejection conditions in the criteria first;
 fall back to the default disposition rules (`Approve`, `Request correction`,
 `Return filing`, `Escalate for review`) defined in `references/report-template.md`
-when no explicit disposition rules are stated. Save a copy of the final report
-to `<WORK_DIR>/validation-report.md` (and to
-`/workspace/deliverables/validation-report.md` when `/workspace` exists).
+when no explicit disposition rules are stated.
+
+Save the complete standard report to `validation-report.md` (in
+`/workspace/deliverables/validation-report.md` when `/workspace` exists, or as a
+user-facing Markdown artifact / `<WORK_DIR>/validation-report.md`).
+- When `validation-report.md` is surfaced as an openable deliverable/artifact,
+  present a crisp Markdown Executive Summary in chat (overall compliance rate,
+  counts by label, disposition recommendation, and top gaps / manual-review
+  highlights) and invite the user to open `validation-report.md` for the full
+  tables and gap details.
+- In chat-only runtimes with no file/artifact viewer, output the complete
+  standard Markdown report inline in chat.
