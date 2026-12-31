@@ -312,7 +312,7 @@ cd ~/.gemini/config/plugins/document-validator
 
 `adk-bridge/` 透過精簡的 **ADK 2.x** 代理人部署至 **Vertex AI Agent Engine** 並掛載回 Classic Gemini Enterprise，讓單一代理人同時掌控完整 Skill 規則與上傳 PDF：
 - **單一事實來源（零重複鏡像）**：`adk-bridge/agent/agent.py` 透過 ADK 2.x 原生 `SkillToolset` 直接載入 `skills/document-validator/`（`SKILL.md` + `references/`），`adk-bridge/deploy.sh` 僅在部署時動態組裝暫存目錄。
-- **大幅簡化基礎架構並支援大檔連結**：利用 ADK 內建 `SaveFilesAsArtifactsPlugin` 與精簡的 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` 工具直接對接 `extract_pdf_text.py`（預設採用 `gemini-helium`、`THINKING_LEVEL=MEDIUM`），同時支援對話附檔（合計小於 24 MiB，受限於 Vertex AI Agent Engine 32 MiB 請求上限）、`gs://bucket/file.pdf` 路徑與 Google Drive 連結（超過 24 MiB 的大型 PDF 建議直接貼連結），不再需要 v1 時期的自建 GCS session state 或非同步輪詢管線。
+- **大幅簡化基礎架構、支援大檔連結與掃描頁視覺檢視**：利用 ADK 內建 `SaveFilesAsArtifactsPlugin` 與精簡的 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `inspect_pdf_page_image` / `fetch_drive_document` 工具（預設採用 `gemini-helium`、`THINKING_LEVEL=MEDIUM`），同時支援對話附檔（合計小於 24 MiB，受限於 Vertex AI Agent Engine 32 MiB 請求上限）、`gs://bucket/file.pdf` 路徑、Google Drive 連結（超過 24 MiB 的大型 PDF 建議直接貼連結）以及掃描附錄頁轉圖視覺判讀（`pypdfium2` + 多模態視覺），不再需要 v1 時期的自建 GCS session state 或非同步輪詢管線。
 
 #### 前置條件
 - 已啟用 Vertex AI API、Cloud Storage API 與 Classic Gemini Enterprise 的 GCP 專案。

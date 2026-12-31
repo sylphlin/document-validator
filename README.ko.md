@@ -312,7 +312,7 @@ cd ~/.gemini/config/plugins/document-validator
 
 `adk-bridge/`는 경량 **ADK 2.x** 에이전트를 **Vertex AI Agent Engine**에 배포하고 Classic Gemini Enterprise에 등록하여, 단일 에이전트가 스킬 규칙과 업로드된 PDF를 직접 제어하도록 합니다:
 - **중복 스킬 미러 제거**: `adk-bridge/agent/agent.py`는 ADK 2.x 기본 `SkillToolset`으로 `skills/document-validator/`(`SKILL.md` + `references/`)를 직접 로드하며, `adk-bridge/deploy.sh`가 배포 시 임시 디렉터리에 동적으로 스테이징합니다.
-- **업로드 PDF 및 대용량 링크 지원**: `SaveFilesAsArtifactsPlugin`과 경량 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` 도구가 `extract_pdf_text.py`와 직접 연결되어(기본 모델 `gemini-helium`, `THINKING_LEVEL=MEDIUM`) 채팅 첨부 파일(총 24 MiB 미만, Vertex AI Agent Engine 32 MiB 요청 제한), `gs://bucket/file.pdf` URI 및 Google Drive 링크(24 MiB 초과 대용량 PDF용)를 모두 지원합니다. v1 시기의 커스텀 GCS 세션 스토리지나 비동기 폴링 코드는 필요하지 않습니다.
+- **업로드 PDF·대용량 링크·스캔 페이지 시각 검증 지원**: `SaveFilesAsArtifactsPlugin`과 경량 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `inspect_pdf_page_image` / `fetch_drive_document` 도구(기본 모델 `gemini-helium`, `THINKING_LEVEL=MEDIUM`)가 채팅 첨부 파일(총 24 MiB 미만, Vertex AI Agent Engine 32 MiB 요청 제한), `gs://bucket/file.pdf` URI, Google Drive 링크(24 MiB 초과 대용량 PDF용) 및 스캔 부록 페이지의 PNG 렌더링·멀티모달 시각 판독을 모두 지원합니다. v1 시기의 커스텀 GCS 세션 스토리지나 비동기 폴링 코드는 필요하지 않습니다.
 
 #### 사전 준비
 - Vertex AI API, Cloud Storage API 및 Classic Gemini Enterprise가 활성화된 GCP 프로젝트.

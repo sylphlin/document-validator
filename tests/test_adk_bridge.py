@@ -78,16 +78,21 @@ def test_adk_bridge_builds_agent_with_native_skill_toolset(monkeypatch):
     agent = mod.build_agent(SKILL_DIR)
     assert agent.name == "document_validator"
     assert agent.model.model == "gemini-helium"
-    assert len(agent.tools) == 5  # SkillToolset + list + drive + search + extract
+    assert len(agent.tools) == 6  # SkillToolset + list + drive + search + extract + inspect_image
     assert callable(agent.instruction)
     rendered = agent.instruction(None)
     assert datetime.now(timezone.utc).date().isoformat() in rendered
     assert mod.app.root_agent.name == "document_validator"
 
 
-def test_adk_bridge_lists_and_extracts_uploaded_pdf_artifact():
+def test_adk_bridge_lists_and_extracts_uploaded_pdf_artifact(monkeypatch):
     mod = _load_bridge_module()
-    list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf = mod.make_pdf_tools(SKILL_DIR)
+    (
+        list_uploaded_files,
+        extract_uploaded_pdf,
+        search_uploaded_pdf,
+        inspect_pdf_page_image,
+    ) = mod.make_pdf_tools(SKILL_DIR)
 
     pdf_part = SimpleNamespace(
         inline_data=SimpleNamespace(display_name="plan.pdf", data=_make_sample_pdf_bytes()),
@@ -114,6 +119,26 @@ def test_adk_bridge_lists_and_extracts_uploaded_pdf_artifact():
     assert "## Page 1" in extracted["markdown"]
     assert "Article 7 Demolition Fee 80422000 NTD" in extracted["markdown"]
     assert "## Page 2" in extracted["markdown"]
+
+    captured = {}
+
+    class _FakeModels:
+        def generate_content(self, model, contents):
+            captured["model"] = model
+            captured["contents"] = contents
+            return SimpleNamespace(text="## Page 1\nVerified Demolition Fee 80,442,000 NTD")
+
+    monkeypatch.setattr(mod.genai, "Client", lambda **kwargs: SimpleNamespace(models=_FakeModels()))
+    vision_res = asyncio.run(
+        inspect_pdf_page_image("plan.pdf", [1], "Verify demolition fee total", ctx)
+    )
+    assert vision_res["status"] == "ok"
+    assert vision_res["inspected_pages"] == [1]
+    assert "80,442,000" in vision_res["visual_findings"]
+    assert any(
+        getattr(getattr(part, "inline_data", None), "mime_type", None) == "image/png"
+        for part in captured["contents"]
+    )
 
 
 def test_adk_bridge_staged_deploy_layout_loads_via_agent_loader(tmp_path: Path):
@@ -165,7 +190,7 @@ def test_adk_bridge_extracts_gcs_uri_with_caching(monkeypatch, tmp_path: Path):
         return dest
 
     monkeypatch.setattr(mod, "_download_gcs_uri", fake_download)
-    _, extract_uploaded_pdf, _ = mod.make_pdf_tools(SKILL_DIR)
+    _, extract_uploaded_pdf, _, _ = mod.make_pdf_tools(SKILL_DIR)
     ctx = _FakeToolContext({})
 
     gcs_uri = "gs://demo-bucket/large-urban-plan.pdf"
@@ -209,7 +234,7 @@ def test_adk_bridge_fetches_drive_pdf_text_and_folder(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(mod, "_load_drive_fetcher", lambda _dir: fake_fdf)
 
     fetch_drive_document = mod.make_drive_tool(SKILL_DIR)
-    _, extract_uploaded_pdf, _ = mod.make_pdf_tools(SKILL_DIR)
+    _, extract_uploaded_pdf, _, _ = mod.make_pdf_tools(SKILL_DIR)
     ctx = _FakeToolContext({})
 
     pdf_res = fetch_drive_document("https://drive.google.com/file/d/pdfFileId12345/view", ctx)
@@ -229,3 +254,34 @@ def test_adk_bridge_fetches_drive_pdf_text_and_folder(monkeypatch, tmp_path: Pat
     folder_res = fetch_drive_document("folderId123456", ctx)
     assert folder_res["status"] == "folder"
     assert len(folder_res["files"]) == 1
+
+
+def test_adk_bridge_inspect_pdf_page_image_is_thread_safe_under_parallel_calls(monkeypatch):
+    mod = _load_bridge_module()
+    _, _, _, inspect_pdf_page_image = mod.make_pdf_tools(SKILL_DIR)
+
+    pdf_part = SimpleNamespace(
+        inline_data=SimpleNamespace(display_name="plan.pdf", data=_make_sample_pdf_bytes()),
+        file_data=None,
+    )
+    ctx = _FakeToolContext({"plan.pdf": pdf_part})
+
+    class _FakeModels:
+        def generate_content(self, model, contents):
+            return SimpleNamespace(text="## Page OK")
+
+    monkeypatch.setattr(mod.genai, "Client", lambda **kwargs: SimpleNamespace(models=_FakeModels()))
+
+    async def _run_parallel():
+        return await asyncio.gather(
+            inspect_pdf_page_image("plan.pdf", [1, 2], "Check batch A", ctx),
+            inspect_pdf_page_image("plan.pdf", [1, 2, 99], "Check batch B", ctx),
+            inspect_pdf_page_image("plan.pdf", [2], "Check batch C", ctx),
+        )
+
+    res_a, res_b, res_c = asyncio.run(_run_parallel())
+    assert res_a["status"] == "ok" and res_a["inspected_pages"] == [1, 2]
+    assert res_b["status"] == "ok" and res_b["inspected_pages"] == [1, 2]
+    assert 99 in res_b["failed_pages"]
+    assert res_c["status"] == "ok" and res_c["inspected_pages"] == [2]
+

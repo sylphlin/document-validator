@@ -8,7 +8,7 @@ description: >
   against requirements.
 license: MIT
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   author: "sylphlin"
   repository: "https://github.com/sylphlin/document-validator"
   category: "document-compliance"
@@ -108,11 +108,17 @@ uses C++ `pypdfium2` for fast CAD-safe full-PDF scanning/searching and
      **union** of TOC-referenced chapters and search-hit pages. Re-run
      `--search` anytime during Phase 2 to cross-check key figures or referenced
      appendices across the entire document.
-3. **Resilience & fallback**: Halve the chunk range on timeout, pass
-   `--workers 1` on OOM, and trust timeout or CAD drawing markers without
-   re-extracting the same page. If script execution is unavailable, fall back to
-   native PDF reading while preserving all 4 phases and `Indeterminate` rules
-   (NEVER abandon the `document-validator` 4-phase workflow).
+3. **Visual inspection & resilience**: When critical scanned/image pages
+   (official letters, quotes, drawings) are flagged and the host supports
+   rendering/viewing page images (such as a vision tool or sandbox image
+   viewer), render them at high resolution (`python3 scripts/extract_pdf_text.py
+   {file}.pdf --render-pages "235-240" --out-dir <WORK_DIR>/pages`, or call the
+   host's vision tool when provided) and visually inspect them using the visual
+   audit checklist in `references/scoring-and-guidelines.md` before scoring.
+   Halve the chunk range on timeout, pass `--workers 1` on OOM, and trust
+   timeout or CAD drawing markers without re-extracting text. If script
+   execution is unavailable, fall back to native PDF reading while preserving
+   all 4 phases and `Indeterminate` rules (NEVER abandon the `document-validator` 4-phase workflow).
 
 ---
 
@@ -180,8 +186,11 @@ Read `references/scoring-and-guidelines.md` before scoring.
 | - | Indeterminate | Only available evidence was never actually read (image, scanned/blank page, drawing visual, or timed-out page) |
 
 - **Never score unread content numerically.** If expected evidence exists only
-  on a scanned, blank, timed-out, or visual-only page, score `Indeterminate`,
-  route it to Manual Review, and state exactly what a human must verify.
+  on a scanned, blank, timed-out, or visual-only page that was not visually
+  inspected (or remains illegible after visual inspection), score
+  `Indeterminate`, route it to Manual Review, and state what a human must
+  verify. If a scanned/image page was visually inspected with clearly legible
+  content, score it normally and note "visually verified" in the citation.
 - **Textual basis required for drawing/unread citations.** Cite an unread or
   drawing page as `Indeterminate` only when recovered text (caption, heading,
   or cross-reference) links it to that requirement; otherwise score `Missing`.

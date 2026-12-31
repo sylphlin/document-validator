@@ -100,23 +100,32 @@ If the criteria documents define explicit acceptance, correction, or rejection
 conditions, apply them first and cite the exact article or clause governing the
 disposition.
 
-### Step 2: Default Disposition Rules
+### Step 2: Default Disposition Rules (Strict Precedence Order)
 If no explicit disposition conditions exist in the criteria, state:
 *"No explicit disposition criteria found in the criteria documents. Default rules
-applied."* Then choose one of the four outcomes:
+applied."* Then apply the **first** matching outcome in strict precedence order:
 
-- **Approve**: all `Disqualifying` and `Mandatory` requirements are `Compliant`
-  (>= 90%), all applicable `Conditional` requirements are `Compliant` or
-  `Partial` (>= 70%), and no cross-document contradictions exist.
-- **Request correction**: no `Disqualifying` requirement failed, one or more
-  `Mandatory` or applicable `Conditional` requirements are `Partial` (70-89%) or
-  `Weak` (40-69%), every deficient item is `Correctable`, and no cross-document
-  contradiction involves a `Mandatory` requirement.
-- **Return filing**: any of the following holds:
-  - A `Disqualifying` requirement is not fully met.
-  - A `Mandatory` or applicable `Conditional` requirement is `Missing` (< 40%).
-  - Any deficient item is `Substantive` (cannot be resolved by supplementation).
-  - A cross-document contradiction involves a `Mandatory` requirement.
-- **Escalate for review**: one or more items are `Indeterminate` or flagged for
-  manual review, so the disposition cannot be finalized without human judgment.
-  Do not issue a final verdict; list all blocking items clearly.
+1. **Return filing**: Any of:
+   - A `Disqualifying` requirement is not fully met.
+   - A `Mandatory` or applicable `Conditional` requirement is `Missing` (< 40%).
+   - Any deficient item is `Substantive` (cannot be resolved by document
+     correction or supplementation, such as an expired statutory certificate or
+     an irreconcilable substantive/legal contradiction on a `Mandatory`
+     requirement).
+   - *Clerical vs. substantive distinction*: Purely clerical typos, transposed
+     digits, wrong page headers, duplicate table numbers, or leftover draft
+     labels are `Correctable` (not `Substantive`) and trigger
+     `Request correction` rather than `Return filing`.
+2. **Escalate for review**: No `Return filing` condition applies, and one or
+   more requirements remain `Indeterminate` (for example unread/illegible pages
+   that could not be visually verified, or an external agency decision/trigger
+   whose status cannot be confirmed from the documents), so a final verdict
+   cannot be issued without human judgment.
+3. **Request correction**: No `Return filing` or `Escalate for review`
+   condition applies, and one or more `Mandatory` or applicable `Conditional`
+   requirements are `Partial` (70-89%) or `Weak` (40-69%), or `Correctable`
+   clerical/numeric/cross-document inconsistencies were found.
+4. **Approve**: All `Disqualifying` and `Mandatory` requirements are `Compliant`
+   (>= 90%), all applicable `Conditional` requirements are `Compliant` or
+   `Partial` (>= 70%), no `Indeterminate` items remain, and no unresolved
+   cross-document contradictions or clerical errors affect mandatory items.

@@ -256,3 +256,19 @@ def test_fast_scan_summary_and_search_pdfium(pdf_module, tmp_path):
     assert res["matches"]["absent"]["pages"] == []
     assert res["all_pages"] == [1]
     assert "Mandatory Compliance Requirement" in res["matches"]["mandatory"]["snippets"][0][1]
+
+
+def test_parse_page_spec_and_render_pdf_pages(pdf_module, tmp_path):
+    assert pdf_module.parse_page_spec("2, 1-2, 5-4") == [1, 2, 4, 5]
+
+    pdf_path = tmp_path / "sample.pdf"
+    _write_minimal_two_page_pdf(pdf_path)
+    out_dir = tmp_path / "rendered"
+
+    rendered, failed = pdf_module.render_pdf_pages(str(pdf_path), [1, 2, 99], str(out_dir), scale=1.5)
+    assert [p for p, _ in rendered] == [1, 2]
+    assert 99 in failed
+    for _, png_path in rendered:
+        assert png_path.is_file()
+        assert png_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+

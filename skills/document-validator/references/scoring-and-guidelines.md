@@ -71,9 +71,22 @@ for manual review when:
   content. Use that recovered text as the textual basis to cite a page as
   `Indeterminate` for visual verification; without a textual link, do not cite
   unrelated drawing pages.
-- **Scanned, blank, or timed-out pages**: Never score `Compliant` merely because
-  an unreadable page exists; mark `Indeterminate` with exact page number and
-  reason, and do not retry extraction on already-flagged pages.
+- **Scanned, blank, or timed-out pages**: When a key evidence page is flagged
+  as scanned or image-based and the host provides visual page inspection
+  (rendering to PNG via `--render-pages` or a vision tool), visually inspect it
+  before scoring and verify all legible forensic details:
+  - Official letter numbers, issuing agencies, and dates.
+  - Stamps, signatures, company/department seals, and handwritten notes or
+    disclaimers (for example "for reference only").
+  - Itemized tables, tax treatment, and arithmetic totals on fee quotes or
+    schedules.
+  - Engineering dimensions, monitoring thresholds, and specification text
+    cross-checked against prose.
+  - Explicitly note any blurred or illegible region rather than guessing.
+  Cite verified findings with "visually verified". If the page cannot be
+  visually inspected or remains illegible, never score `Compliant` merely
+  because the page exists; mark `Indeterminate` with exact page number and
+  reason, and do not retry text extraction on already-flagged pages.
 - **Multiple documents**: Treat all `[C-N]` documents as one unified criteria
   set and all `[P-N]` documents as one unified submission, citing exact IDs and
   page numbers throughout.

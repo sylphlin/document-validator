@@ -60,11 +60,13 @@ Usage:
   python3 extract_pdf_text.py FILE.pdf --start 1 --end 20 --workers 4
   python3 extract_pdf_text.py FILE.pdf --summary-only
   python3 extract_pdf_text.py FILE.pdf --search "term1,term2,term3"
+  python3 extract_pdf_text.py FILE.pdf --render-pages "235-240" --out-dir ./pages
 """
 
 import argparse
 import concurrent.futures
 import os
+from pathlib import Path
 import re
 import signal
 import sys
@@ -508,6 +510,73 @@ def process_pages_in_parallel(pdf_path, page_numbers, workers):
         return process_pages_sequentially(pdf_path, page_numbers)
 
 
+def parse_page_spec(spec_str):
+    """Parse 1-indexed page specs like '207,235-240' into a sorted unique list of ints."""
+    pages = set()
+    for part in (spec_str or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_s, _, end_s = part.partition("-")
+            start_i, end_i = int(start_s.strip()), int(end_s.strip())
+            if end_i < start_i:
+                start_i, end_i = end_i, start_i
+            for p in range(max(1, start_i), end_i + 1):
+                pages.add(p)
+        else:
+            p = int(part)
+            if p >= 1:
+                pages.add(p)
+    return sorted(pages)
+
+
+def render_pdf_pages(pdf_path, page_numbers, out_dir, scale=2.0):
+    """Render selected 1-indexed PDF pages to PNG files via pypdfium2 + Pillow.
+
+    Returns (rendered_paths, failed_pages) where rendered_paths is a list of
+    (page_num, Path) tuples and failed_pages is a dict[page_num, error_str].
+    """
+    if pdfium is None:
+        raise RuntimeError(
+            "pypdfium2 is not installed. Run `pip install pypdfium2 pillow` to render PDF pages."
+        )
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow is not installed. Run `pip install pillow` to render PDF pages to PNG."
+        ) from exc
+
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    rendered = []
+    failed = {}
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        total = len(doc)
+        for p_num in page_numbers:
+            if not (1 <= p_num <= total):
+                failed[p_num] = f"out of range (1-{total})"
+                continue
+            page = None
+            try:
+                page = doc[p_num - 1]
+                bitmap = page.render(scale=scale)
+                pil_image = bitmap.to_pil()
+                dest = out_path / f"page-{p_num}.png"
+                pil_image.save(dest, format="PNG")
+                rendered.append((p_num, dest))
+            except Exception as exc:
+                failed[p_num] = str(exc)
+            finally:
+                if page is not None:
+                    page.close()
+    finally:
+        doc.close()
+    return rendered, failed
+
+
 def default_worker_count():
     """Precedence: --workers flag > PDF_EXTRACT_WORKERS env var > a conservative guess.
 
@@ -545,8 +614,43 @@ def main():
         default=None,
         help="Comma-separated keywords to locate across all pages (returns exact 1-indexed PDF page numbers and snippets)",
     )
+    parser.add_argument(
+        "--render-pages",
+        default=None,
+        help="Comma-separated 1-indexed pages or ranges to render as PNG images (e.g. '207,235-240')",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=None,
+        help="Output directory for --render-pages PNG files (default: ./rendered_pages)",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=2.0,
+        help="Render scale factor for --render-pages (default: 2.0)",
+    )
     args = parser.parse_args()
     workers = args.workers if args.workers else default_worker_count()
+
+    if args.render_pages is not None:
+        pages = parse_page_spec(args.render_pages)
+        if not pages:
+            parser.error("--render-pages requires at least one valid 1-indexed page number or range")
+        out_dir = args.out_dir or "rendered_pages"
+        started = time.time()
+        rendered, failed = render_pdf_pages(args.pdf, pages, out_dir, scale=args.scale)
+        print(
+            f"Rendered {len(rendered)} page(s) to {out_dir} "
+            f"(scale={args.scale}, {time.time() - started:.2f}s)"
+        )
+        for p_num, dest in rendered:
+            print(f"- p.{p_num}: {dest}")
+        for p_num, err in sorted(failed.items()):
+            print(f"- p.{p_num}: FAILED ({err})", file=sys.stderr)
+        if not rendered:
+            sys.exit(1)
+        return
 
     if args.search is not None:
         terms = parse_search_terms(args.search)

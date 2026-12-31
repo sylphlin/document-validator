@@ -12,12 +12,15 @@ import asyncio
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
+import io
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
+from google import genai
 from google.adk.agents import LlmAgent
 from google.adk.apps.app import App
 from google.adk.models import Gemini
@@ -33,6 +36,10 @@ os.environ["GOOGLE_CLOUD_LOCATION"] = os.getenv("MODEL_LOCATION", "global")
 _CACHE_DIR = Path(tempfile.gettempdir()) / "docval_artifacts"
 _DRIVE_FETCH_MOD = None
 _DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+_MAX_VISION_PAGES_PER_CALL = 6
+_VISION_RENDER_SCALE = 2.0
+# libpdfium is not thread-safe; serialize PDFium rendering across concurrent ADK tool calls.
+_PDFIUM_LOCK = threading.Lock()
 
 
 def resolve_skill_dir() -> Path:
@@ -64,13 +71,37 @@ def _load_drive_fetcher(skill_dir: Path):
     return _DRIVE_FETCH_MOD
 
 
+def _atomic_write_bytes(dest: Path, data: bytes) -> Path:
+    """Write bytes to a unique temp file and atomically replace dest."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.stem}_", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return dest
+
+
 def _download_gcs_uri(gcs_uri: str, dest: Path) -> Path:
     from google.cloud import storage
 
     without_scheme = gcs_uri[len("gs://") :]
     bucket_name, _, blob_name = without_scheme.partition("/")
     client = storage.Client()
-    client.bucket(bucket_name).blob(blob_name).download_to_filename(str(dest))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.stem}_", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        client.bucket(bucket_name).blob(blob_name).download_to_filename(str(tmp_path))
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return dest
 
 
@@ -82,8 +113,7 @@ def _materialize_part(part: Any, key: str) -> Path | None:
 
     inline_data = getattr(part, "inline_data", None)
     if inline_data is not None and getattr(inline_data, "data", None):
-        dest.write_bytes(inline_data.data)
-        return dest
+        return _atomic_write_bytes(dest, inline_data.data)
 
     file_data = getattr(part, "file_data", None)
     file_uri = getattr(file_data, "file_uri", None) if file_data is not None else None
@@ -279,7 +309,111 @@ def make_pdf_tools(skill_dir: Path):
             }
         return {"status": "ok", "filename": filename, "matches": stdout.strip()}
 
-    return list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf
+    def _render_pages_to_pngs(
+        pdf_path: Path, page_numbers: list[int]
+    ) -> tuple[list[tuple[int, bytes]], dict[int, str]]:
+        import pypdfium2 as pdfium
+
+        rendered: list[tuple[int, bytes]] = []
+        failed: dict[int, str] = {}
+        with _PDFIUM_LOCK:
+            with pdfium.PdfDocument(str(pdf_path)) as doc:
+                total = len(doc)
+                for p_num in page_numbers:
+                    if not (1 <= p_num <= total):
+                        failed[p_num] = f"out of range (1-{total})"
+                        continue
+                    page = None
+                    try:
+                        page = doc[p_num - 1]
+                        bitmap = page.render(scale=_VISION_RENDER_SCALE)
+                        pil_image = bitmap.to_pil()
+                        buf = io.BytesIO()
+                        pil_image.save(buf, format="PNG")
+                        rendered.append((p_num, buf.getvalue()))
+                    except Exception as exc:
+                        failed[p_num] = str(exc)
+                    finally:
+                        if page is not None:
+                            page.close()
+        return rendered, failed
+
+    def _call_vision_model(rendered_pages: list[tuple[int, bytes]], question: str) -> str:
+        project = os.getenv("GOOGLE_CLOUD_PROJECT")
+        location = os.getenv("MODEL_LOCATION", "global")
+        model_name = os.getenv("MODEL", "gemini-helium")
+        client = genai.Client(vertexai=True, project=project, location=location)
+        parts: list[Any] = [
+            types.Part.from_text(
+                text=(
+                    "You are performing a forensic visual audit of scanned/image PDF pages.\n"
+                    f"Focus question: {question}\n\n"
+                    "For each page below, output a `## Page N` heading and transcribe all legible "
+                    "details faithfully: table rows/totals, engineering dimensions/thresholds, "
+                    "official letter numbers/dates, stamps, signatures, and any handwritten notes "
+                    "(such as disclaimers like 'for reference only'). If any region is blurred or "
+                    "illegible, state that explicitly; never guess or fabricate values."
+                )
+            )
+        ]
+        for p_num, png_bytes in rendered_pages:
+            parts.append(types.Part.from_text(text=f"--- Page {p_num} ---"))
+            parts.append(types.Part.from_bytes(data=png_bytes, mime_type="image/png"))
+
+        response = client.models.generate_content(
+            model=model_name,
+            contents=parts,
+        )
+        return (response.text or "").strip()
+
+    async def inspect_pdf_page_image(
+        filename: str,
+        page_numbers: list[int],
+        question: str,
+        tool_context: ToolContext,
+    ) -> dict[str, Any]:
+        """Render scanned/image PDF pages to PNG and visually inspect them with multimodal Gemini.
+
+        Use this whenever `extract_uploaded_pdf` flags key evidence pages (such as scanned
+        official letters, fee quotes, or engineering drawings) as image-based/scanned so you
+        can verify their actual content instead of leaving them unread.
+
+        Args:
+          filename: Artifact name from list_uploaded_files, a `gs://bucket/path.pdf`
+            URI, or a local `path` returned by fetch_drive_document.
+          page_numbers: 1-indexed PDF page numbers to inspect (max 6 pages per call).
+          question: Specific compliance details, figures, dates, or notes to check.
+        """
+        if not page_numbers:
+            return {"status": "error", "filename": filename, "message": "page_numbers must not be empty."}
+        unique_pages = sorted({int(p) for p in page_numbers if int(p) >= 1})[:_MAX_VISION_PAGES_PER_CALL]
+        if not unique_pages:
+            return {"status": "error", "filename": filename, "message": "No valid 1-indexed page numbers provided."}
+        try:
+            pdf_path = await _find_uploaded_file_path(filename, tool_context)
+            rendered, failed_pages = await asyncio.to_thread(
+                _render_pages_to_pngs, pdf_path, unique_pages
+            )
+            if not rendered:
+                return {
+                    "status": "error",
+                    "filename": filename,
+                    "message": f"Failed to render requested pages {unique_pages}: {failed_pages}",
+                }
+            findings = await asyncio.to_thread(_call_vision_model, rendered, question)
+            result: dict[str, Any] = {
+                "status": "ok",
+                "filename": filename,
+                "inspected_pages": [p for p, _ in rendered],
+                "visual_findings": findings,
+            }
+            if failed_pages:
+                result["failed_pages"] = failed_pages
+            return result
+        except Exception as e:
+            return {"status": "error", "filename": filename, "message": str(e)}
+
+    return list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf, inspect_pdf_page_image
 
 
 def _build_drive_oauth_config():
@@ -379,7 +513,17 @@ def make_drive_tool(skill_dir: Path):
         _CACHE_DIR.mkdir(parents=True, exist_ok=True)
         out_path = _CACHE_DIR / f"drive_{file_id}.pdf"
         if not out_path.is_file():
-            fdf.download_file(service, file_id, mime_type, str(out_path))
+            fd, tmp_name = tempfile.mkstemp(
+                dir=_CACHE_DIR, prefix=f".drive_{file_id}_", suffix=".tmp"
+            )
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                fdf.download_file(service, file_id, mime_type, str(tmp_path))
+                os.replace(tmp_path, out_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
         return {
             "status": "ok",
             "name": meta["name"],
@@ -416,6 +560,11 @@ How to read documents in this Vertex AI Agent Engine environment:
      to locate every hit page across the entire document, then extract the union
      of TOC-referenced chapters and search-hit pages in 20-40 page chunks with
      `extract_uploaded_pdf(filename, start_page=..., end_page=...)`.
+   - Scanned / image-based appendices: When key evidence pages (such as scanned
+     official letters, fee quotes, or engineering drawings) are flagged as
+     scanned/image-based, call `inspect_pdf_page_image(filename, page_numbers=[...], question=...)`
+     (up to 6 pages per call) to visually verify their contents, totals, dates,
+     and handwritten notes before deciding whether Manual Review is still needed.
 5. Follow every rule in `document-validator` strictly, including the mandatory
    Phase 1 Criteria Checklist confirmation checkpoint before Phase 2 scoring,
    and render all outputs in clean standard Markdown (never wrap prose or
@@ -431,9 +580,12 @@ def _build_instruction(_ctx: Any) -> str:
 def build_agent(skill_dir: Path | None = None) -> LlmAgent:
     resolved_skill_dir = skill_dir or resolve_skill_dir()
     skill = load_skill_from_dir(resolved_skill_dir)
-    list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf = make_pdf_tools(
-        resolved_skill_dir
-    )
+    (
+        list_uploaded_files,
+        extract_uploaded_pdf,
+        search_uploaded_pdf,
+        inspect_pdf_page_image,
+    ) = make_pdf_tools(resolved_skill_dir)
     fetch_drive_document = make_drive_tool(resolved_skill_dir)
 
     return LlmAgent(
@@ -465,6 +617,7 @@ def build_agent(skill_dir: Path | None = None) -> LlmAgent:
             fetch_drive_document,
             search_uploaded_pdf,
             extract_uploaded_pdf,
+            inspect_pdf_page_image,
         ],
     )
 
