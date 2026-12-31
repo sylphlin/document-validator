@@ -49,9 +49,7 @@ before reducing chunk size.
 A single page (typically one with a large or complex embedded image) can take
 far longer than the rest of the chunk combined. $PDF_PAGE_TIMEOUT_SECONDS
 (default 30) caps how long any one page gets before it's skipped and flagged
-for manual review — without this, a single bad page would only be caught by
-the whole script's SCRIPT_TIMEOUT_SECONDS, which kills the entire chunk
-(losing every page that did finish) instead of just the one page that didn't.
+for manual review, so one slow page does not block or abort the entire chunk.
 
 For large PDFs, use --start/--end to pull the document in page-range chunks
 instead of extracting the whole file at once.
@@ -61,11 +59,13 @@ Usage:
   python3 extract_pdf_text.py FILE.pdf --start 1 --end 20 --out chunk1.md
   python3 extract_pdf_text.py FILE.pdf --start 1 --end 20 --workers 4
   python3 extract_pdf_text.py FILE.pdf --summary-only
+  python3 extract_pdf_text.py FILE.pdf --search "term1,term2,term3"
 """
 
 import argparse
 import concurrent.futures
 import os
+import re
 import signal
 import sys
 import time
@@ -80,26 +80,14 @@ try:
 except ImportError:
     pdfium = None
 
-try:
-    from pdfminer.high_level import extract_pages as _pdfminer_extract_pages
-    from pdfminer.layout import LTFigure, LTImage, LTTextContainer
-    from pdfminer.pdfpage import PDFPage as _PdfminerPDFPage
-except ImportError:
-    _pdfminer_extract_pages = None
-    LTFigure = LTImage = LTTextContainer = None
-    _PdfminerPDFPage = None
 
-
-def detect_backend():
-    """Return the active PDF extraction backend ('pdfplumber' or 'pdfminer')."""
-    if pdfplumber is not None:
-        return "pdfplumber"
-    if _pdfminer_extract_pages is not None and _PdfminerPDFPage is not None:
-        return "pdfminer"
-    raise RuntimeError(
-        "No supported PDF library found (tried pdfplumber and pdfminer.six). "
-        "Fall back to native document reading without abandoning the validation workflow."
-    )
+def require_pdfplumber():
+    """Verify pdfplumber is installed before running extraction."""
+    if pdfplumber is None:
+        raise RuntimeError(
+            "pdfplumber is not installed. Run `./setup.sh` (or `pip install pdfplumber pypdfium2`), "
+            "or fall back to native PDF reading without abandoning the validation workflow."
+        )
 
 
 def log_progress(message):
@@ -114,11 +102,8 @@ def log_progress(message):
 SCANNED_PAGE_CONTENT_THRESHOLD = 20
 
 # A single page — typically one with a large or complex embedded image —
-# can take far longer than the rest of the document combined, and the only
-# safety net otherwise is the whole script's SCRIPT_TIMEOUT_SECONDS, which
-# kills the entire chunk (losing every page that *did* finish) and keeps
-# accumulating memory the whole time it's stuck. This caps a single page on
-# its own, so one bad page is skipped and flagged instead of taking the
+# can take far longer than the rest of the document combined. This caps a single
+# page on its own, so one bad page is skipped and flagged instead of taking the
 # whole chunk down with it. 0 disables this (no per-page cap).
 PAGE_TIMEOUT_SECONDS = int(os.getenv("PDF_PAGE_TIMEOUT_SECONDS", "30"))
 
@@ -376,113 +361,117 @@ def process_pages_sequentially(pdf_path, page_numbers):
         return {p: _extract_with_log(pdf, None, p) for p in page_numbers}
 
 
-def _count_pdfminer_elements(container):
-    """Collect text blocks and count embedded images from a pdfminer LTPage."""
-    text_blocks = []
-    image_count = 0
-
-    def walk(elem):
-        nonlocal image_count
-        if LTTextContainer is not None and isinstance(elem, LTTextContainer):
-            txt = elem.get_text().strip()
-            if txt:
-                text_blocks.append(txt)
-        elif LTImage is not None and isinstance(elem, LTImage):
-            image_count += 1
-        elif LTFigure is not None and isinstance(elem, LTFigure):
-            has_child_image = False
-            for child in elem:
-                before = image_count
-                walk(child)
-                if image_count > before:
-                    has_child_image = True
-            if not has_child_image:
-                image_count += 1
-        elif hasattr(elem, "__iter__"):
-            for child in elem:
-                walk(child)
-
-    walk(container)
-    return "\n\n".join(text_blocks).strip(), image_count
+def get_pdf_page_count(pdf_path):
+    if pdfium is not None:
+        with pdfium.PdfDocument(pdf_path) as doc:
+            return len(doc)
+    require_pdfplumber()
+    with pdfplumber.open(pdf_path) as pdf:
+        return len(pdf.pages)
 
 
-def _extract_single_pdfminer_page(pdf_path, page_num):
-    """Extract one 1-indexed page via pdfminer.six with per-page SIGALRM cap."""
-    def _run():
-        pages = list(_pdfminer_extract_pages(pdf_path, page_numbers=[page_num - 1]))
-        if not pages:
-            return (
-                "*[No extractable text or tables — likely a scanned image. OCR or manual review needed.]*",
-                True,
-                0,
-            )
-        text, image_count = _count_pdfminer_elements(pages[0])
-        likely_scanned = len(text) < SCANNED_PAGE_CONTENT_THRESHOLD
-        parts = []
-        if text:
-            parts.append(text)
-        if image_count:
-            parts.append(
-                f"*[{image_count} image(s) detected on this page — not extracted, may need manual review]*"
-            )
-        if likely_scanned:
-            parts.append(
-                "*[No extractable text or tables — likely a scanned image. OCR or manual review needed.]*"
-            )
-        return "\n\n".join(parts), likely_scanned, 0
+def fast_scan_summary_pdfium(pdf_path):
+    """Fast single-pass full-PDF scan via pypdfium2 (immune to CAD vector hangs).
 
-    if PAGE_TIMEOUT_SECONDS <= 0:
-        return _run()
-
-    timed_out = {"value": False}
-
-    def alarm_handler(signum, frame):
-        timed_out["value"] = True
-        raise _PageTimeoutError()
-
-    previous_handler = signal.signal(signal.SIGALRM, alarm_handler)
-    signal.alarm(PAGE_TIMEOUT_SECONDS)
-    try:
-        return _run()
-    except Exception:
-        if not timed_out["value"]:
-            raise
-        log_progress(
-            f"page {page_num}: timed out after {PAGE_TIMEOUT_SECONDS}s in pdfminer fallback. "
-            "Skipping and flagging for manual review."
-        )
-        return (
-            "*[Page processing timed out — likely a large or complex embedded image. "
-            "Manual review needed.]*",
-            True,
-            0,
-        )
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous_handler)
+    Returns (total_pages, scanned_pages, drawing_pages).
+    """
+    scanned_pages = []
+    drawing_pages = []
+    with pdfium.PdfDocument(pdf_path) as doc:
+        total_pages = len(doc)
+        for idx in range(total_pages):
+            page_num = idx + 1
+            page = doc[idx]
+            try:
+                is_drawing, _ = _is_drawing_page(page, DRAWING_PAGE_VECTOR_THRESHOLD)
+                textpage = page.get_textpage()
+                try:
+                    text = (textpage.get_text_range() or "").strip()
+                finally:
+                    textpage.close()
+                if is_drawing:
+                    drawing_pages.append(page_num)
+                if len(text) < SCANNED_PAGE_CONTENT_THRESHOLD:
+                    scanned_pages.append(page_num)
+            finally:
+                page.close()
+    return total_pages, scanned_pages, drawing_pages
 
 
-def process_pages_with_pdfminer(pdf_path, page_numbers):
-    """Fallback extractor using pdfminer.six when pdfplumber is unavailable."""
-    log_progress(
-        f"[info] pdfplumber not installed; using pdfminer.six fallback for "
-        f"{len(page_numbers)} page(s): {page_numbers[0]}-{page_numbers[-1]}"
-    )
-    results = {}
-    for page_num in page_numbers:
-        started = time.time()
-        log_progress(f"starting page {page_num} (pdfminer)")
-        results[page_num] = _extract_single_pdfminer_page(pdf_path, page_num)
-        log_progress(f"finished page {page_num} ({time.time() - started:.1f}s)")
-    return results
+def parse_search_terms(raw_query):
+    """Split a comma/ideographic-comma separated query string into unique non-empty terms."""
+    parts = re.split(r"[,，、\n]+", raw_query or "")
+    seen = set()
+    terms = []
+    for part in parts:
+        cleaned = part.strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            terms.append(cleaned)
+    return terms
 
 
-def get_pdf_page_count(pdf_path, backend):
-    if backend == "pdfplumber":
-        with pdfplumber.open(pdf_path) as pdf:
-            return len(pdf.pages)
-    with open(pdf_path, "rb") as fh:
-        return sum(1 for _ in _PdfminerPDFPage.get_pages(fh))
+def _iter_fast_page_texts(pdf_path):
+    """Yield (1-indexed page_num, plain_text) for every page in the PDF."""
+    if pdfium is not None:
+        with pdfium.PdfDocument(pdf_path) as doc:
+            for idx in range(len(doc)):
+                page = doc[idx]
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        text = textpage.get_text_range() or ""
+                    finally:
+                        textpage.close()
+                finally:
+                    page.close()
+                yield idx + 1, text
+        return
+
+    require_pdfplumber()
+    with pdfplumber.open(pdf_path) as pdf:
+        for idx, page in enumerate(pdf.pages):
+            yield idx + 1, page.extract_text() or ""
+
+
+def search_pdf_pages(pdf_path, terms, max_snippets_per_term=15):
+    """Search every page of a PDF for case-insensitive keyword hits.
+
+    Returns dict: {
+      "total_pages": int,
+      "matches": {term: {"pages": [int, ...], "snippets": [(page_num, str), ...]}},
+      "all_pages": [int, ...],
+    }
+    """
+    matches = {t: {"pages": [], "snippets": []} for t in terms}
+    lowered = [(t, t.lower()) for t in terms]
+    total_pages = 0
+    all_pages_set = set()
+
+    for page_num, raw_text in _iter_fast_page_texts(pdf_path):
+        total_pages = page_num
+        compact = " ".join(raw_text.split())
+        compact_lower = compact.lower()
+        for term, term_lower in lowered:
+            pos = compact_lower.find(term_lower)
+            if pos != -1:
+                matches[term]["pages"].append(page_num)
+                all_pages_set.add(page_num)
+                if len(matches[term]["snippets"]) < max_snippets_per_term:
+                    lo = max(0, pos - 50)
+                    hi = min(len(compact), pos + len(term) + 70)
+                    snippet = compact[lo:hi].strip()
+                    if lo > 0:
+                        snippet = "..." + snippet
+                    if hi < len(compact):
+                        snippet = snippet + "..."
+                    matches[term]["snippets"].append((page_num, snippet))
+
+    return {
+        "total_pages": total_pages,
+        "matches": matches,
+        "all_pages": sorted(all_pages_set),
+    }
 
 
 def process_pages_in_parallel(pdf_path, page_numbers, workers):
@@ -549,31 +538,74 @@ def main():
     parser.add_argument(
         "--summary-only",
         action="store_true",
-        help="Only print page count, table count, and which pages look scanned/image-based; skip full extraction",
+        help="Fast full-PDF scan reporting total pages, likely scanned pages, and CAD drawing pages",
+    )
+    parser.add_argument(
+        "--search",
+        default=None,
+        help="Comma-separated keywords to locate across all pages (returns exact 1-indexed PDF page numbers and snippets)",
     )
     args = parser.parse_args()
-    backend = detect_backend()
     workers = args.workers if args.workers else default_worker_count()
 
-    total_pages = get_pdf_page_count(args.pdf, backend)
-    start = max(1, args.start)
-    end = args.end if args.end and args.end <= total_pages else total_pages
-    page_numbers = list(range(start if not args.summary_only else 1, (end if not args.summary_only else total_pages) + 1))
-
-    if backend == "pdfplumber":
-        results = process_pages_in_parallel(args.pdf, page_numbers, workers)
-    else:
-        results = process_pages_with_pdfminer(args.pdf, page_numbers)
+    if args.search is not None:
+        terms = parse_search_terms(args.search)
+        if not terms:
+            parser.error("--search requires at least one non-empty keyword")
+        started = time.time()
+        res = search_pdf_pages(args.pdf, terms)
+        engine = "pypdfium2" if pdfium is not None else "pdfplumber"
+        print(f"Total pages searched: {res['total_pages']} ({engine}, {time.time() - started:.2f}s)")
+        for term in terms:
+            info = res["matches"][term]
+            if not info["pages"]:
+                print(f"\n### Keyword: `{term}` -> no matches")
+                continue
+            page_list = ", ".join(str(p) for p in info["pages"])
+            print(f"\n### Keyword: `{term}` ({len(info['pages'])} page(s): {page_list})")
+            for p_num, snippet in info["snippets"]:
+                print(f"- p.{p_num}: {snippet}")
+            if len(info["pages"]) > len(info["snippets"]):
+                print(f"- *(showing first {len(info['snippets'])} of {len(info['pages'])} matching pages)*")
+        if res["all_pages"]:
+            print("\nAll matched pages (unique): " + ", ".join(str(p) for p in res["all_pages"]))
+        else:
+            print("\nAll matched pages (unique): none")
+        return
 
     if args.summary_only:
+        if pdfium is not None:
+            started = time.time()
+            total_pages, scanned_pages, drawing_pages = fast_scan_summary_pdfium(args.pdf)
+            print(f"Total pages: {total_pages}")
+            print(f"Scan engine: pypdfium2 fast scan ({time.time() - started:.2f}s)")
+            if drawing_pages:
+                print(
+                    f"Technical drawing (CAD) pages ({len(drawing_pages)}): "
+                    + ", ".join(str(p) for p in drawing_pages)
+                )
+            if scanned_pages:
+                print(
+                    f"Likely scanned/image-based pages ({len(scanned_pages)}): "
+                    + ", ".join(str(p) for p in scanned_pages)
+                )
+                print(
+                    "These pages returned little or no extractable content. Treat them as "
+                    "image-based per the skill's 'image-based or scanned' handling guideline."
+                )
+            else:
+                print("No scanned/image-based pages detected — all pages contain extractable content.")
+            return
+
+        require_pdfplumber()
+        total_pages = get_pdf_page_count(args.pdf)
+        page_numbers = list(range(1, total_pages + 1))
+        results = process_pages_in_parallel(args.pdf, page_numbers, workers)
         scanned_pages = [p for p in page_numbers if results[p][1]]
         total_tables = sum(results[p][2] for p in page_numbers)
 
         print(f"Total pages: {total_pages}")
-        if backend == "pdfplumber":
-            print(f"Total tables detected: {total_tables}")
-        else:
-            print("Extraction backend: pdfminer.six fallback (table count unavailable; text and page numbers preserved)")
+        print(f"Total tables detected: {total_tables}")
         if scanned_pages:
             print(
                 f"Likely scanned/image-based pages ({len(scanned_pages)}): "
@@ -586,6 +618,13 @@ def main():
         else:
             print("No scanned/image-based pages detected — all pages contain extractable content.")
         return
+
+    require_pdfplumber()
+    total_pages = get_pdf_page_count(args.pdf)
+    start = max(1, args.start)
+    end = args.end if args.end and args.end <= total_pages else total_pages
+    page_numbers = list(range(start, end + 1))
+    results = process_pages_in_parallel(args.pdf, page_numbers, workers)
 
     out = open(args.out, "w") if args.out else sys.stdout
     scanned_pages = []

@@ -241,7 +241,45 @@ def make_pdf_tools(skill_dir: Path):
             "progress_log": stderr.strip(),
         }
 
-    return list_uploaded_files, extract_uploaded_pdf
+    async def search_uploaded_pdf(
+        filename: str,
+        queries: str,
+        tool_context: ToolContext,
+    ) -> dict[str, Any]:
+        """Fast full-PDF keyword locator returning exact 1-indexed PDF page numbers and snippets.
+
+        Args:
+          filename: Artifact name from list_uploaded_files, a `gs://bucket/path.pdf`
+            URI, or a local `path` returned by fetch_drive_document.
+          queries: Comma-separated keywords/terms derived from the Criteria Checklist
+            (e.g. "拆遷補償,歷史建築,34條,共同負擔,選配").
+        """
+        try:
+            pdf_path = await _find_uploaded_file_path(filename, tool_context)
+        except Exception as e:
+            return {"status": "error", "filename": filename, "message": str(e)}
+
+        script_path = skill_dir / "scripts" / "extract_pdf_text.py"
+        cmd = [sys.executable, str(script_path), str(pdf_path), "--search", queries]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout_bytes, stderr_bytes = await proc.communicate()
+        stdout = stdout_bytes.decode("utf-8", errors="replace")
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+
+        if proc.returncode != 0:
+            return {
+                "status": "error",
+                "filename": filename,
+                "returncode": proc.returncode,
+                "message": stderr.strip() or stdout.strip() or "PDF search failed.",
+            }
+        return {"status": "ok", "filename": filename, "matches": stdout.strip()}
+
+    return list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf
 
 
 def _build_drive_oauth_config():
@@ -362,17 +400,26 @@ its bundled references (`references/scoring-and-guidelines.md` for Phase 2 and
 
 How to read documents in this Vertex AI Agent Engine environment:
 1. Chat attachments (< 24 MiB total): Call `list_uploaded_files` to inspect
-   available attachments, then pass each filename to `extract_uploaded_pdf`.
+   available attachments, then pass each filename to `extract_uploaded_pdf` or
+   `search_uploaded_pdf`.
 2. Google Cloud Storage (`gs://bucket/path.pdf`): Pass the `gs://...` URI
-   directly as `filename` to `extract_uploaded_pdf` (supports large PDFs > 24 MiB).
+   directly as `filename` (supports large PDFs > 24 MiB).
 3. Google Drive links or file/folder IDs: Call `fetch_drive_document(url_or_id)`
    first (supports large PDFs > 24 MiB). For PDFs and Google Docs/Sheets/Slides,
-   pass the returned `path` to `extract_uploaded_pdf(filename=path, ...)`.
-4. For every PDF, call `extract_uploaded_pdf(filename, summary_only=True)` first
-   to inspect page counts and scanned/image-only pages, then extract target pages
-   in ~20-page chunks with `extract_uploaded_pdf(filename, start_page=..., end_page=...)`.
+   pass the returned `path` to `extract_uploaded_pdf` or `search_uploaded_pdf`.
+4. Dual-tier PDF reading:
+   - Phase 0: Call `extract_uploaded_pdf(filename, summary_only=True)` (fast
+     full-PDF scan) and read the first ~20 pages for TOC/criteria.
+   - Phase 2: For short PDFs (<= 40 pages), extract all pages directly. For long
+     PDFs (> 40 pages), first call `search_uploaded_pdf(filename, queries=...)`
+     with a batched comma-separated list of key terms from the Criteria Checklist
+     to locate every hit page across the entire document, then extract the union
+     of TOC-referenced chapters and search-hit pages in 20-40 page chunks with
+     `extract_uploaded_pdf(filename, start_page=..., end_page=...)`.
 5. Follow every rule in `document-validator` strictly, including the mandatory
-   Phase 1 Criteria Checklist confirmation checkpoint before Phase 2 scoring.
+   Phase 1 Criteria Checklist confirmation checkpoint before Phase 2 scoring,
+   and render all outputs in clean standard Markdown (never wrap prose or
+   summaries in fenced code blocks).
 """
 
 
@@ -384,7 +431,9 @@ def _build_instruction(_ctx: Any) -> str:
 def build_agent(skill_dir: Path | None = None) -> LlmAgent:
     resolved_skill_dir = skill_dir or resolve_skill_dir()
     skill = load_skill_from_dir(resolved_skill_dir)
-    list_uploaded_files, extract_uploaded_pdf = make_pdf_tools(resolved_skill_dir)
+    list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf = make_pdf_tools(
+        resolved_skill_dir
+    )
     fetch_drive_document = make_drive_tool(resolved_skill_dir)
 
     return LlmAgent(
@@ -414,6 +463,7 @@ def build_agent(skill_dir: Path | None = None) -> LlmAgent:
             SkillToolset(skills=[skill]),
             list_uploaded_files,
             fetch_drive_document,
+            search_uploaded_pdf,
             extract_uploaded_pdf,
         ],
     )

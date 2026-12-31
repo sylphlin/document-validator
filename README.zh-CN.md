@@ -22,30 +22,26 @@
 ## 设计理念与逻辑
 
 ```mermaid
-flowchart TD
-    A([开始]) --> B
+flowchart LR
+    P0["<b>Phase 0：文档汇总</b><br/>建立 [C-N] / [P-N] 清单<br/>全册快扫与目录检视"]
+    P1["<b>Phase 1：核查清单</b><br/>提取 REQ-{ID}<br/>生成 criteria-checklist.md"]
+    CK{"用户确认<br/>清单？"}
+    P2["<b>Phase 2：比对与评分</b><br/>全册搜索 + 精准提取<br/>一致性与算术核查"]
+    P3["<b>Phase 3：生成报告</b><br/>validation-report.md<br/>判定建议与人工复核"]
 
-    B["Phase 0 — 文档汇总\n0.1 接收文档（上传与 Drive 链接）\n0.2 建立文档清单\n0.3 检查非结构化文档\n0.4 从 PDF 文档提取文本"]
-    B --> C
-
-    C["Phase 1 — 核查清单提取\n1.1 解析核查标准文档\n1.2 构建核查清单\n1.3 检查点 — 确认核查清单"]
-    C --> D{用户确认\n清单？}
-    D -- 要求修改 --> C
-    D -- 已确认 --> E
-
-    E["Phase 2 — 文档比对与评分\n2.1 覆盖率评分量表\n2.2 按检查方式评分\n2.3 条件性要求的处理\n2.4 来源追踪\n2.5 模糊案例的处理"]
-    E --> F
-
-    F["Phase 3 — 报告生成\n摘要 · 详细结果\n缺失明细 · 待人工复核清单\n判定规则：通过 · 要求整改 · 退回 · 升级人工复核"]
-    F --> G([结束])
+    P0 --> P1 --> CK
+    CK -- "要求修改" --> P1
+    CK -- "已确认" --> P2 --> P3
 ```
 
-### Phase 0 — 文档汇总
-代理会清点所有提供的文档，并分配简短 ID 以便在报告中追踪（例如核查标准文档用 `C-1`、`C-2`；待核查文档用 `P-1`、`P-2`、`P-3`）。如果某个文档是非结构化或以图片为主，代理会主动告知，并尽力进行提取。
+### Phase 0：文档汇总
+代理会清点所有提供的文档，并分配简短 ID 以便在报告中追踪（例如核查标准文档用 `C-1`、`C-2`；待核查文档用 `P-1`、`P-2`、`P-3`）。
 
 太大而无法直接粘贴到对话中的文档，可以直接上传或提供 Google Drive 链接（例如"这是待核查文档：https://drive.google.com/file/d/.../view"）。在 **Gemini Enterprise（Gemini Agent）** 中，代理会直接使用内置的 Google Drive Connector 以当前登录用户的权限读取文件，上传与处理中的文件会自动保存在 `/workspace`。在没有内置 Drive Connector 的本地 CLI / IDE 环境中，则会回退使用 [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py) 通过 Application Default Credentials 获取（自动将 Docs/Sheets/Slides 导出为 PDF 以保持页码引用一致，纯文本/Markdown 直接读取，文件夹链接自动展开为独立清单条目）。
 
-对于 PDF 输入，代理使用 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) 将每一页转换为 Markdown——保留页码以便引用、将表格转换为真正的 Markdown 表格而非杂乱文本，并标记出疑似扫描/以图片为主的页面。检测到的图片会被记录但不会提取其内容，让审核人员知道需要回头查看原始 PDF 中的图表。耗时过长的页面（内嵌大图片）会超时并被标记为待人工审核。矢量图形密集的页面（CAD/3D 图）则不同：页面上的文字（标题、图说、注释）仍会正常提取，只有图形本身的视觉内容会被跳过，因为那本来就需要人工查看原始页面才能确认。大型 PDF 会按页码范围分块提取，而不是一次性读入，让超过 100 页的标准文档不需要一次性全部加载。
+对于 PDF 输入，代理通过 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) 执行双层提取流水线：
+- **全册快扫与关键词定位（`pypdfium2`）**：几秒内扫完整份数百页 PDF（免疫 CAD 矢量图卡死），立即获取总页数、扫描页／CAD 图页清单，并在 Phase 2 针对超过 40 页的长文档执行全册 `--search`，直接定位真实 1-indexed 页码，避免目录页码偏移或漏读隐藏在其他章节的条文。
+- **精准表格提取（`pdfplumber` + CAD 快速通道）**：短文档（<= 40 页）全册提取，长文档则针对"目录指向章节 ∪ 搜索命中页码"的并集按 20–40 页分块精准转换为 Markdown，保留页码与结构化表格，同时保留 CAD 图页上的文字标注并提供单页超时保护。
 
 ### Phase 1 — 核查清单提取
 代理会解析核查标准文档并提取每一项要求，按类型分类：
@@ -61,8 +57,8 @@ flowchart TD
 
 在进入下一步之前会有一个检查点——用户可以确认清单，或要求补充遗漏的要求。如果用户要求修改，代理会先说明改动了什么，再重新呈现完整的更新后清单供确认，确认后才会继续。
 
-### Phase 2 — 文档比对与评分
-每项要求会按适当的检查方式（字段是否存在、关键词匹配、数值/格式合规、逻辑一致性）对照完整的待核查文档进行评分。遇到模糊案例时，代理会引用相关段落、说明自己采用的解读方式，并在需要时将该条目标记为待人工复核。
+### Phase 2：文档比对与评分
+每项要求都会对照待核查文档进行逐项评分，并同步执行跨章节与跨文档一致性核查（核对重复数字与算术加总、日历月日期效期、当事人／实施者名称、页眉误植与草稿残留字样）。遇到模糊案例时，代理会引用相关段落、说明采用的解读，并在需要时将该条目标记为待人工复核。
 
 覆盖率评分：
 
@@ -196,19 +192,19 @@ document-validator/
 │   └── AGENTS.md                           # 随 plugin.json 发布的客户端执行规范
 ├── skills/                                 # 单一事实来源（SSOT）
 │   └── document-validator/
-│       ├── SKILL.md                        # 核心四阶段工作流（精简低于 300 行，支持渐进加载）
+│       ├── SKILL.md                        # 核心四阶段工作流（精简约 210 行，支持渐进加载）
 │       ├── references/
-│       │   ├── scoring-and-guidelines.md   # Phase 2 评分细则、模糊案例格式与边界场景准则
+│       │   ├── scoring-and-guidelines.md   # Phase 2 跨文档一致性核查、模糊案例与边界准则
 │       │   └── report-template.md          # Phase 3 标准报告模板与判定规则
 │       └── scripts/
-│           ├── extract_pdf_text.py         # PDF -> Markdown 提取（多进程并行 + CAD 快速通道）
-│           └── fetch_drive_file.py         # 本地 Google Drive 回退脚本（ADC；不打包进 GE 上传包）
+│           ├── extract_pdf_text.py         # 双层 PDF 工具（pypdfium2 快扫／全文定位 + pdfplumber 表格提取）
+│           └── fetch_drive_file.py         # Google Drive 获取脚本（ADC；不打包进 GE Skill 上传包）
 ├── scripts/
 │   └── build_ge_skill_zip.py               # 打包并校验 Gemini Enterprise 上传用 Skill .zip
 ├── adk-bridge/                             # 旧版项目型 Gemini Enterprise 用精简 ADK 2.x 桥接层
 │   ├── agent/
 │   │   ├── __init__.py                     # 导出 ADK App（含 SaveFilesAsArtifactsPlugin）与 root_agent
-│   │   └── agent.py                        # SkillToolset + Artifact 感知 PDF 提取薄层包装
+│   │   └── agent.py                        # SkillToolset + Artifact/GCS/Drive + PDF 搜索与提取薄层包装
 │   ├── requirements.txt                    # Vertex AI Agent Engine 运行时依赖
 │   └── deploy.sh                           # 部署时动态打包 skills/document-validator/ 并发布至 Agent Engine
 ├── tests/
@@ -316,7 +312,7 @@ cd ~/.gemini/config/plugins/document-validator
 
 `adk-bridge/` 通过精简的 **ADK 2.x** 代理部署至 **Vertex AI Agent Engine** 并注册回 Classic Gemini Enterprise，让单个代理同时掌控完整 Skill 规则与上传 PDF：
 - **单一事实来源（零重复镜像）**：`adk-bridge/agent/agent.py` 通过 ADK 2.x 原生 `SkillToolset` 直接加载 `skills/document-validator/`（`SKILL.md` + `references/`），`adk-bridge/deploy.sh` 仅在部署时动态组装临时目录。
-- **大幅简化基础设施并支持大文件链接**：使用 ADK 内置 `SaveFilesAsArtifactsPlugin` 与轻量 `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` 工具直接对接 `extract_pdf_text.py`，同时支持对话附件（总计小于 24 MiB，受限于 Vertex AI Agent Engine 32 MiB 请求上限）、`gs://bucket/file.pdf` 路径与 Google Drive 链接（超过 24 MiB 的大型 PDF 建议直接提供链接），无需 v1 时期的自建 GCS session state 或异步轮询代码。
+- **大幅简化基础设施并支持大文件链接**：使用 ADK 内置 `SaveFilesAsArtifactsPlugin` 与轻量 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` 工具直接对接 `extract_pdf_text.py`（默认使用 `gemini-helium`、`THINKING_LEVEL=MEDIUM`），同时支持对话附件（总计小于 24 MiB，受限于 Vertex AI Agent Engine 32 MiB 请求上限）、`gs://bucket/file.pdf` 路径与 Google Drive 链接（超过 24 MiB 的大型 PDF 建议直接提供链接），无需 v1 时期的自建 GCS session state 或异步轮询代码。
 
 #### 前置条件
 - 已启用 Vertex AI API、Cloud Storage API 与 Classic Gemini Enterprise 的 GCP 项目。

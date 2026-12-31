@@ -22,11 +22,8 @@ Usage:
   python3 fetch_drive_file.py abc123 --print-content   # plain-text/Markdown files only
 
 --print-content reads a plain-text or Markdown file's actual content straight to
-stdout — for a checklist or reference doc that's already text, not a PDF needing
-extract_pdf_text.py. There is otherwise no supported way to get a downloaded
-file's content back into context (read_asset only reaches files bundled with the
-skill itself, not anything fetched at runtime) — use this instead of improvising
-a workaround like writing to /dev/stdout.
+stdout (for a checklist or reference doc that's already text, rather than a PDF
+needing extract_pdf_text.py).
 
 Drive API calls automatically retry with exponential backoff on transient
 errors (429 rate-limited, 500/502/503/504) — common on large downloads, which
@@ -149,10 +146,7 @@ def download_file(service, file_id, mime_type, out_path):
 
     # MediaIoBaseDownload streams in chunks and writes each one as it arrives,
     # rather than request.execute() buffering the entire file in memory before
-    # any of it reaches disk — for a 100+MB file that's a needless memory
-    # spike on top of whatever else is running in the container. The logged
-    # progress also gives something to report while this runs as a start_job
-    # job — a multi-minute download otherwise has nothing to show until done.
+    # any of it reaches disk — avoiding needless memory spikes on 100+MB PDFs.
     last_logged_percent = -1
     with open(out_path, "wb") as f:
         downloader = MediaIoBaseDownload(f, request)

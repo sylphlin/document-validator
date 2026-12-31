@@ -229,35 +229,30 @@ def _write_minimal_two_page_pdf(pdf_path: Path) -> None:
     pdf_path.write_bytes(bytes(out))
 
 
-def test_detect_backend_falls_back_to_pdfminer(pdf_module, monkeypatch):
-    assert pdf_module.detect_backend() == "pdfplumber"
+def test_require_pdfplumber_raises_clear_error_when_missing(pdf_module, monkeypatch):
+    pdf_module.require_pdfplumber()
 
     monkeypatch.setattr(pdf_module, "pdfplumber", None)
-    assert pdf_module.detect_backend() == "pdfminer"
-
-    monkeypatch.setattr(pdf_module, "_pdfminer_extract_pages", None)
-    with pytest.raises(RuntimeError, match="No supported PDF library found"):
-        pdf_module.detect_backend()
+    with pytest.raises(RuntimeError, match="pdfplumber is not installed"):
+        pdf_module.require_pdfplumber()
 
 
-def test_pdfminer_fallback_extracts_text_and_flags_blank_page(pdf_module, monkeypatch, tmp_path):
+def test_fast_scan_summary_and_search_pdfium(pdf_module, tmp_path):
     pdf_path = tmp_path / "sample.pdf"
     _write_minimal_two_page_pdf(pdf_path)
 
-    monkeypatch.setattr(pdf_module, "pdfplumber", None)
-    monkeypatch.setattr(pdf_module, "pdfium", None)
+    total_pages, scanned_pages, drawing_pages = pdf_module.fast_scan_summary_pdfium(str(pdf_path))
+    assert total_pages == 2
+    assert scanned_pages == [2]
+    assert drawing_pages == []
 
-    assert pdf_module.detect_backend() == "pdfminer"
-    assert pdf_module.get_pdf_page_count(str(pdf_path), "pdfminer") == 2
+    terms = pdf_module.parse_search_terms("mandatory, Compliance，absent、MANDATORY")
+    assert terms == ["mandatory", "Compliance", "absent"]
 
-    results = pdf_module.process_pages_with_pdfminer(str(pdf_path), [1, 2])
-    md1, scanned1, tables1 = results[1]
-    md2, scanned2, tables2 = results[2]
-
-    assert "Article 1 Mandatory Compliance Requirement Checked" in md1
-    assert scanned1 is False
-    assert tables1 == 0
-
-    assert "No extractable text" in md2
-    assert scanned2 is True
-    assert tables2 == 0
+    res = pdf_module.search_pdf_pages(str(pdf_path), terms)
+    assert res["total_pages"] == 2
+    assert res["matches"]["mandatory"]["pages"] == [1]
+    assert res["matches"]["Compliance"]["pages"] == [1]
+    assert res["matches"]["absent"]["pages"] == []
+    assert res["all_pages"] == [1]
+    assert "Mandatory Compliance Requirement" in res["matches"]["mandatory"]["snippets"][0][1]

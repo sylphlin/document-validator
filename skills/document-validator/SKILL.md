@@ -8,7 +8,7 @@ description: >
   against requirements.
 license: MIT
 metadata:
-  version: "2.0.0"
+  version: "2.1.0"
   author: "sylphlin"
   repository: "https://github.com/sylphlin/document-validator"
   category: "document-compliance"
@@ -17,289 +17,159 @@ metadata:
 
 # Document Validator Skill
 
-## Overview
+Validates pending documents against provided criteria (regulations, tender
+specs, review-committee comments, or checklists) across 4 strict phases:
+**Phase 0 Intake -> Phase 1 Criteria Checklist & User Confirmation -> Phase 2
+Matching & Scoring -> Phase 3 Report Generation**.
 
-Validates one or more pending documents against provided criteria (regulations,
-tender specifications, review-committee comments, or internal checklists).
-Produces a structured audit report with confidence-scored gap analysis: every
-requirement receives a coverage score, and every gap includes an explanation
-and correction suggestion.
+## Core Rules
 
-## Inputs Required
-
-- **Criteria Documents**: one or more documents defining what the pending
-  documents must satisfy.
-- **Pending Documents**: one or more documents being checked against the
-  criteria (main submission plus any supporting attachments).
-
-At least one document on each side is required; ask the user for whichever is
-missing before proceeding. Documents may be direct uploads, local files, or
-Google Drive links (see Section 0.1).
-
-## Response Language
-
-Respond in the language the user is writing in for both narration and the final
-report. Do not switch to the language of the analyzed documents.
-
-For Chinese, Traditional and Simplified are distinct outputs: match whichever
-script the user types and keep it consistent. Honor explicit language requests.
-If undetermined, default to Traditional Chinese (zh-TW).
-
-System tracking symbols (`REQ-{ID}`, `C-{N}`, `P-{N}`) are never translated or
-transliterated, regardless of response language.
-
-## Running Scripts & Long-Running Execution
-
-This skill bundles `scripts/extract_pdf_text.py` (and `scripts/fetch_drive_file.py`
-in local Agent Plugin installations). Run scripts directly with `python3`:
-
-- **In a cloud sandbox**: run `python3 scripts/extract_pdf_text.py ...` directly.
-- **In local CLI / IDE plugins (Google Antigravity, Claude Code, Codex)**:
-  resolve `<PLUGIN_ROOT>` as two directory levels above
-  `skills/document-validator/SKILL.md` (`../../`) and run
-  `python3 skills/document-validator/scripts/{name}.py ...` from `<PLUGIN_ROOT>`.
-
-### Persistent Working Directory (`<WORK_DIR>`) & Resumability
-
-Large document reviews can span many minutes, context compactions, or idle
-waits at checkpoints. Store working artifacts in a persistent `<WORK_DIR>`
-rather than ephemeral paths:
-
-- If `/workspace` exists, set `<WORK_DIR>` to `/workspace/validation`.
-- Otherwise, set `<WORK_DIR>` to `.document-validator` inside the current
-  working directory.
-
-For multi-file or multi-chunk validations, maintain `<WORK_DIR>/manifest.json`
-tracking each document's inventory ID, page chunks, and status, and keep
-`<WORK_DIR>/criteria-checklist.md` updated. If resuming a paused or compacted
-session, check `<WORK_DIR>/manifest.json` and `<WORK_DIR>/criteria-checklist.md`
-first and continue from unfinished items instead of restarting from scratch.
+- **Inputs required**: At least one **Criteria Document** (`[C-N]`) and one
+  **Pending Document** (`[P-N]`). Ask for whichever is missing before starting.
+- **Response language**: Respond in the user's conversation language for both
+  narration and the report (do not switch to the document's language). For
+  Chinese, match Traditional vs. Simplified strictly (default zh-TW if unclear).
+  Never translate tracking symbols (`REQ-{ID}`, `C-{N}`, `P-{N}`).
+- **Working directory (`<WORK_DIR>`)**: Use `/workspace/validation` when
+  `/workspace` exists; otherwise `.document-validator` in the current working
+  directory.
+- **Scripts**: Run `python3 scripts/extract_pdf_text.py ...` in cloud sandboxes,
+  or `python3 skills/document-validator/scripts/{name}.py ...` from
+  `<PLUGIN_ROOT>` (`../../` above this file) in local IDE/CLI plugins. Process
+  independent PDFs in parallel when supported, never two chunks of the same PDF
+  concurrently. Never expose internal script names or flags to the user.
 
 ### Deliverables & Output Presentation
 
-Keep formatting clean and consistent across cloud sandboxes, IDEs, and
-chat-only runtimes:
-
-- **Standard Markdown only (no plain-text code blocks)**: Always format
-  document inventories, checkpoint summaries, tables, and reports in normal
-  Markdown (headings, bullet lists, bold labels, and tables). Never wrap
-  user-facing text, inventories, or summaries inside fenced code blocks.
+- **Standard Markdown only**: Format all inventories, checkpoints, tables, and
+  reports in normal Markdown (headings, bullets, bold labels, tables). Never
+  wrap user-facing prose, inventories, or summaries inside fenced code blocks.
 - **Openable `.md` deliverables (`criteria-checklist.md` and
   `validation-report.md`)**:
-  - If `/workspace` exists, write user-facing deliverables to
-    `/workspace/deliverables/` (`criteria-checklist.md` at Phase 1 Checkpoint,
-    `validation-report.md` at Phase 3) so the UI surfaces clickable review
-    cards.
-  - Otherwise, if the host client supports user-facing Markdown artifacts or
-    clickable local file links, save `criteria-checklist.md` and
-    `validation-report.md` as user-facing Markdown artifacts (or inside
-    `<WORK_DIR>/`) and link them in chat.
-  - Whenever an openable `.md` deliverable is surfaced, keep the chat message
-    concise (clean summary + key highlights + pointer to open the `.md` file)
-    instead of duplicating wide tables or full walls of text in the narrow chat
-    column.
-  - If the host is chat-only with no file/artifact viewer, render the complete
+  - Write deliverables to `/workspace/deliverables/` when `/workspace` exists,
+    or save them as user-facing Markdown artifacts / local links in IDEs.
+  - When an openable `.md` deliverable is surfaced, keep the chat message
+    concise (summary + key highlights + pointer to open the file) instead of
+    duplicating wide tables or full reports in the narrow chat column.
+  - In chat-only runtimes with no file/artifact viewer, render the complete
     Markdown checklist table and full report inline in chat.
-
-### Bounded Parallelism (Capability-Driven)
-
-- Keep dependent phases (`Phase 0 -> Phase 1 -> Phase 2 -> Phase 3`) in the
-  main flow.
-- When extracting multiple independent large PDFs in Phase 0.4, if the host
-  environment supports parallel subtasks or subagents, you may process
-  independent files in bounded batches of **3 to 5 at a time**. Always instruct
-  each worker to write its full extracted Markdown to a file (rather than
-  relying on brief completion summaries) so the main flow reads complete output.
-  If parallel delegation is unavailable, process files sequentially.
-
-Never expose internal script names, flags, or troubleshooting internals to the
-user. Describe progress in plain terms (which document, which phase, how far
-along) at natural checkpoints.
-
-## Workflow Overview
-
-```text
-Phase 0: Intake
-      |
-Phase 1: Criteria Checklist Extraction   (parse criteria -> requirement table)
-      |  [MANDATORY CHECKPOINT: wait for user confirmation]
-Phase 2: Document Matching & Scoring     (read references/scoring-and-guidelines.md)
-      |
-Phase 3: Report Generation               (read references/report-template.md)
-```
 
 ---
 
 ## Phase 0: Intake
 
-### 0.1 Accepting Documents (Uploads & Google Drive Links)
+### 0.1 Accepting Documents (Uploads, Local Files & Google Drive)
 
-Treat any `drive.google.com` or `docs.google.com` URL as a document input.
+Treat any `drive.google.com` or `docs.google.com` URL as a document input:
+1. **Direct uploads / local files**: Read from the workspace or local path.
+2. **Google Drive with built-in connector (preferred)**: Use the platform's
+   built-in Drive connector or tool first; export Google-native Docs, Sheets, or
+   Slides to PDF when page-level citations are needed, or read plain text
+   directly.
+3. **Local fallback (`scripts/fetch_drive_file.py`)**: When no built-in Drive
+   connector exists and `scripts/fetch_drive_file.py` is bundled, use it via
+   Application Default Credentials (`--out <WORK_DIR>/{doc-id}.pdf`,
+   `--print-content` for text/Markdown, `--list-only` for folders).
 
-1. **Direct uploads or local files**: read directly from the workspace (for
-   example `/workspace/userdata` or the local path provided by the user).
-2. **Google Drive links with built-in connector (preferred)**: if the host
-   platform provides a built-in Google Drive / Workspace connector or MCP tool
-   (such as Gemini Enterprise's native Drive connector), use it first to inspect
-   and download files under the signed-in user's permissions. Export
-   Google-native Docs/Sheets/Slides to PDF when page-level citations are needed,
-   or read plain text / Markdown directly.
-3. **Fallback when no Drive connector is available (local plugin mode)**: if
-   `scripts/fetch_drive_file.py` is bundled in your installation, use it via
-   Application Default Credentials (the file must be shared with that identity):
-   - Metadata probe: `python3 scripts/fetch_drive_file.py "{drive-url}"`
-   - Download PDF / export Google-native doc:
-     `python3 scripts/fetch_drive_file.py "{url}" --out <WORK_DIR>/{doc-id}.pdf`
-   - Plain text / Markdown:
-     `python3 scripts/fetch_drive_file.py "{url}" --print-content`
-   - Folder listing:
-     `python3 scripts/fetch_drive_file.py "{url}" --list-only`
+Fail fast if a file or link cannot be accessed; never guess content from a URL
+or filename. Record provenance in the inventory.
 
-If a Drive link cannot be accessed, fail fast and inform the user plainly. Never
-guess document contents from a URL or filename. Record provenance in the
-inventory (for example `[P-2] financial_statement.pdf (fetched from Google Drive)`).
+### 0.2 Confirm Document Inventory
 
-### 0.2 Build the Document Inventory
+Clarify document roles if ambiguous, then present the inventory in normal
+Markdown bullets (never in a code block):
 
-Ask the user to confirm all documents and their roles if ambiguous, then confirm
-the inventory with short tracking IDs using normal Markdown bullets (never wrap
-in a code block):
+- **Criteria Documents**: `[C-1]` {name} - {role}
+- **Pending Documents**: `[P-1]` {name} - {role}
 
-- **Criteria Documents**:
-  - `[C-1]` {name} - primary criteria document
-  - `[C-2]` {name} - {role}
-- **Pending Documents**:
-  - `[P-1]` {name} - main pending document
-  - `[P-2]` {name} - {role}
+### 0.3 Dual-Tier PDF Reading (`extract_pdf_text.py`)
 
-### 0.3 Check for Unstructured Documents
+Use `scripts/extract_pdf_text.py` whenever PDF files are readable on disk. It
+uses C++ `pypdfium2` for fast CAD-safe full-PDF scanning/searching and
+`pdfplumber` for table-preserving Markdown:
 
-If a criteria document is unstructured (not a clean checklist or article list),
-announce that it will be parsed into a structured requirement list before
-validation begins.
-
-### 0.4 Extracting Text from PDF Documents
-
-1. **Preferred path (bundled script when files are accessible on disk):**
-   Use `scripts/extract_pdf_text.py` whenever the uploaded or local PDF path is
-   readable from the sandbox or local filesystem. It preserves page boundaries
-   (`## Page N`), flags likely scanned pages, uses `pdfplumber` + `pypdfium2`
-   (Markdown tables + CAD drawing fast path) when installed, and automatically
-   falls back to `pdfminer.six` in minimal sandboxes.
-
-   - **Scan first**:
+1. **Fast intake scan (Phase 0)**: Run `--summary-only` (~2-3s per large PDF) to
+   get total page count, scanned/image-only pages, and CAD drawing pages, then
+   extract the first ~20 pages (`--start 1 --end 20`) to inspect the table of
+   contents and front-matter criteria.
+2. **Full-document coverage without TOC blind spots (Phase 2)**:
+   - **Short PDFs (<= 40 pages)**: Extract all pages directly with `--start` and
+     `--end`.
+   - **Long PDFs (> 40 pages)**: First run a batched full-PDF keyword search
+     using terms derived from the confirmed Criteria Checklist (including
+     statutory terms, key figures, and short root synonyms):
      ```bash
-     python3 scripts/extract_pdf_text.py {file}.pdf --summary-only
+     python3 scripts/extract_pdf_text.py {file}.pdf --search "term1,term2,term3"
      ```
-   - **Extract in ~20-page chunks** (never dump 100+ pages in one call):
-     ```bash
-     python3 scripts/extract_pdf_text.py {file}.pdf --start 1 --end 20 --out <WORK_DIR>/{doc-id}-p1-20.md
-     ```
-   - Update `<WORK_DIR>/manifest.json` after each completed chunk or file so
-     long runs can resume cleanly if paused or compacted.
-   - If a chunk times out, halve the page range and retry.
-   - If a chunk runs out of memory, pass `--workers 1`. Do not run two chunks of
-     the same file concurrently (parallel delegation applies only across
-     *different* independent PDF files, bounded to 3-5 at a time).
-   - Single slow pages are capped by `PDF_PAGE_TIMEOUT_SECONDS` (default 30s)
-     and marked `*[Page processing timed out...]*`. Vector-dense drawings are
-     marked `*[Page appears to be a technical drawing...]*` while preserving
-     extracted captions/titles/notes. Trust either marker immediately; do not
-     re-extract the same page to verify.
-
-2. **Graceful fallback (when uploaded files are not mounted to the script sandbox or the script cannot run):**
-   - **NEVER abandon the `document-validator` 4-phase workflow** and **NEVER
-     hand off the review to a generic file/coding agent in a way that drops
-     this skill's checklist, scoring, and report rules.**
-   - Instead, read the attached PDFs directly using your native document/PDF
-     reading capability (or platform-injected attachment content) and execute
-     the full workflow unchanged: `Phase 0 Inventory -> Phase 1 Criteria
-     Checklist & User Confirmation Checkpoint -> Phase 2 Scoring &
-     Indeterminate Rules -> Phase 3 Standard Report`.
-   - Note briefly in the report that native document reading was used (rather
-     than scripted extraction), and flag dense tables, low-resolution scans, or
-     complex drawings for manual review whenever text cannot be verified with
-     certainty.
+     This returns exact 1-indexed PDF page numbers across the entire document
+     (preventing TOC page-offset drift and catching clauses buried in
+     unexpected chapters). Then run precision extraction (`--start`/`--end` in
+     20-40 page chunks, `--out <WORK_DIR>/{doc-id}-p{s}-{e}.md`) covering the
+     **union** of TOC-referenced chapters and search-hit pages. Re-run
+     `--search` anytime during Phase 2 to cross-check key figures or referenced
+     appendices across the entire document.
+3. **Resilience & fallback**: Halve the chunk range on timeout, pass
+   `--workers 1` on OOM, and trust timeout or CAD drawing markers without
+   re-extracting the same page. If script execution is unavailable, fall back to
+   native PDF reading while preserving all 4 phases and `Indeterminate` rules
+   (NEVER abandon the `document-validator` 4-phase workflow).
 
 ---
 
 ## Phase 1: Criteria Checklist Extraction
 
-Parse all criteria documents into a unified **Criteria Checklist**. For multi-chunk
-criteria PDFs, build the checklist incrementally across chunks and present the
-full checkpoint once every chunk is processed.
+Parse all criteria documents (including unstructured meeting minutes or
+comments) into one unified **Criteria Checklist**.
 
 ### 1.1 Classify Requirements & Assign Hierarchical IDs
 
 | Type | Definition | Notes |
 |---|---|---|
-| **Disqualifying** | Explicitly stated as a condition for rejection or non-acceptance | Any failure triggers Return filing immediately |
+| **Disqualifying** | Explicitly stated condition for rejection / non-acceptance | Any failure triggers Return filing immediately |
 | **Mandatory** | Must be present or met unconditionally | Failure = deficiency |
 | **Conditional** | Required only when a trigger condition applies | Score only if trigger applies; otherwise N/A |
-| **Advisory** | Recommended but not required | Noted for reference without scoring |
+| **Advisory** | Recommended but not required | Noted without scoring |
 
-Actively scan for explicit disqualifying clauses (such as "will not be accepted",
-"shall be rejected", "application is void if", or equivalents in any language).
-Also capture format/length limits and required terminology.
+Actively scan for explicit disqualifying clauses, numeric/format limits, and
+required terminology. Mirror multi-level hierarchy with dot notation (`REQ-1`,
+`REQ-1.2`, `REQ-1.2.3`), or use flat IDs (`REQ-1`, `REQ-2`, ...) for flat lists.
 
-Mirror multi-level document hierarchy with dot notation (`REQ-1`, `REQ-1.2`,
-`REQ-1.2.3`). Use flat sequential IDs (`REQ-1`, `REQ-2`, ...) when the criteria
-have only one level.
+### 1.2 Criteria Checklist Table
 
-### 1.2 Build the Criteria Checklist Table
+| ID | Type | Source | Requirement | Trigger |
+|---|---|---|---|---|
+| REQ-1.2.3 | Mandatory | [C-1] Article 2, Item 3 | {one-sentence description} | - |
+| REQ-3.1 | Conditional | [C-1] Article 4 | {one-sentence description} | {triggering condition} |
 
-| ID | Type | Source | Requirement | Check method | Trigger |
-|---|---|---|---|---|---|
-| REQ-1.2.3 | Mandatory | [C-1] Article 2, Item 3 | {one-sentence description} | Field presence | - |
-| REQ-3.1 | Conditional | [C-1] Article 4 | {one-sentence description} | Logic consistency | {triggering condition} |
+Add a **Proposed by** column after `Source` only when criteria attribute items
+to specific reviewers or departments.
 
-Check methods: `Field presence`, `Keyword match`, `Numeric or format check`,
-`Logic consistency`. Add a **Proposed by** column after `Source` only when the
-criteria explicitly attribute items to specific reviewers or departments (for
-example review-committee comments).
+### 1.3 Mandatory Checkpoint: Confirm Criteria Checklist
 
-### 1.3 Checkpoint: Confirm Criteria Checklist
-
-Before waiting for confirmation, save the complete Document Inventory and full
-multi-column Criteria Checklist table (`§1.2`) to `criteria-checklist.md` (in
+Before waiting for confirmation, write the Document Inventory and full
+Criteria Checklist table (`§1.2`) to `criteria-checklist.md` (in
 `/workspace/deliverables/` or as a user-facing Markdown artifact, plus
-`<WORK_DIR>/criteria-checklist.md` for resumability).
+`<WORK_DIR>/criteria-checklist.md`).
 
-Present the checkpoint summary in normal Markdown (never inside a code block)
-and **wait for explicit user confirmation** before starting Phase 2:
-
-- **Summary counts**: total extracted requirements broken down by
-  `Disqualifying` (failure on any triggers immediate Return filing),
-  `Mandatory`, `Conditional`, and `Advisory`.
-- **Disqualifying conditions found in criteria**: Yes (list them) or No
-  (default rules apply).
-- **Required terminology**: key statutory or domain terms extracted from the
-  criteria.
-- **Checklist display**:
-  - When `criteria-checklist.md` is surfaced as an openable deliverable/artifact,
-    show a compact 3-column preview (`ID | Type | Requirement`) in chat if there
-    are 15 or fewer items, and direct the user to open `criteria-checklist.md`
-    for all columns (`Source`, `Proposed by`, `Check method`, `Trigger`).
-  - In chat-only runtimes with no deliverable viewer, display the full
-    multi-column Criteria Checklist table inline in chat.
-- Ask the user to confirm the checklist is complete or request edits before
-  scoring begins.
-
-If the user requests edits instead of confirming, apply the edits, overwrite
-`criteria-checklist.md` in place, state what changed, re-present the updated
-summary, and wait again. Proceed to Phase 2 only after an explicit confirmation
-with no further changes.
+Present the checkpoint in normal Markdown (no code blocks) and **wait for
+explicit user confirmation** before Phase 2:
+- Requirement counts by type (`Disqualifying`, `Mandatory`, `Conditional`,
+  `Advisory`), explicit disqualifying clauses found (or default rules apply),
+  and key required terminology.
+- If `criteria-checklist.md` is surfaced as an openable deliverable/artifact,
+  show a compact 3-column preview (`ID | Type | Requirement`) in chat when
+  there are 15 or fewer items and point the user to `criteria-checklist.md` for
+  all columns; in chat-only runtimes, show the full table inline.
+- If the user requests edits, apply them, overwrite `criteria-checklist.md` in
+  place, state what changed, and re-confirm before starting Phase 2.
 
 ---
 
 ## Phase 2: Document Matching & Scoring
 
-Before scoring, read `references/scoring-and-guidelines.md` for detailed
-check-method rubrics, the ambiguous-case format, and edge-case execution
-guidelines (scanned pages, technical drawings, date-range calculations, vague
-criteria, and missing attachments).
+Read `references/scoring-and-guidelines.md` before scoring.
 
-### 2.1 Coverage Score Scale
+### 2.1 Coverage Score Scale & Evidence-Integrity Invariants
 
 | Score | Label | Meaning |
 |---|---|---|
@@ -307,52 +177,33 @@ criteria, and missing attachments).
 | 70-89% | Partial | Present but incomplete or vague |
 | 40-69% | Weak | Only indirectly related or severely insufficient |
 | 0-39% | Missing | No corresponding content found |
-| - | Indeterminate | Only available evidence was never actually read (image, scanned/blank page, unanalyzed drawing visual, or timed-out page) |
+| - | Indeterminate | Only available evidence was never actually read (image, scanned/blank page, drawing visual, or timed-out page) |
 
-Core evidence-integrity invariants:
-- **Never assign a numeric score based on unread content.** If expected evidence
-  lives only on a scanned, blank, timed-out, or visual-only page, score it
-  `Indeterminate`, route it to the Manual Review queue, and state what a human
-  must inspect.
-- **Textual basis required for page citations.** Cite an unread/drawing page as
-  `Indeterminate` only when recovered text (caption, title, section heading, or
-  cross-reference) connects that page to the requirement; otherwise score it
-  `Missing`.
-- **No conflicting flags.** If an item is flagged for manual review, its score
-  must be `Indeterminate`, never a numeric percentage.
-
-For large checklists, narrate progress in batches (for example "Scored
-requirements 1-10 of 42...") and record exact source citations (`[P-1] Section 3.2`,
-`[P-3] p.7`) for every item.
+- **Never score unread content numerically.** If expected evidence exists only
+  on a scanned, blank, timed-out, or visual-only page, score `Indeterminate`,
+  route it to Manual Review, and state exactly what a human must verify.
+- **Textual basis required for drawing/unread citations.** Cite an unread or
+  drawing page as `Indeterminate` only when recovered text (caption, heading,
+  or cross-reference) links it to that requirement; otherwise score `Missing`.
+- **No conflicting flags.** Any item flagged for manual review must have score
+  `Indeterminate`, never a numeric percentage.
 
 ---
 
 ## Phase 3: Report Generation
 
-Before generating the final report, read `references/report-template.md` for
-the full standard report layout and exact disposition rules.
+Read `references/report-template.md` before writing the final report.
 
-Produce the report in the user's conversation language (keeping `REQ-{ID}`,
-`C-{N}`, and `P-{N}` untranslated), section by section:
+Produce the full standard report in the user's conversation language (keeping
+`REQ-{ID}`, `C-{N}`, `P-{N}` untranslated): Executive Summary, Detailed Results
+(Mandatory, Conditional, Advisory), Gap Details (all items < 90% plus all
+`Indeterminate` items, consolidated by root cause), and Items Requiring Manual
+Review. Apply explicit criteria disposition rules first; otherwise use default
+disposition rules (`Approve`, `Request correction`, `Return filing`,
+`Escalate for review`).
 
-1. Executive Summary (overall compliance rate, counts, disposition)
-2. Detailed Results (Mandatory, Conditional, Advisory tables)
-3. Gap Details (all items below 90% plus all `Indeterminate` items, consolidated
-   by root cause)
-4. Items Requiring Manual Review
-
-Always check explicit acceptance/rejection conditions in the criteria first;
-fall back to the default disposition rules (`Approve`, `Request correction`,
-`Return filing`, `Escalate for review`) defined in `references/report-template.md`
-when no explicit disposition rules are stated.
-
-Save the complete standard report to `validation-report.md` (in
-`/workspace/deliverables/validation-report.md` when `/workspace` exists, or as a
-user-facing Markdown artifact / `<WORK_DIR>/validation-report.md`).
-- When `validation-report.md` is surfaced as an openable deliverable/artifact,
-  present a crisp Markdown Executive Summary in chat (overall compliance rate,
-  counts by label, disposition recommendation, and top gaps / manual-review
-  highlights) and invite the user to open `validation-report.md` for the full
-  tables and gap details.
-- In chat-only runtimes with no file/artifact viewer, output the complete
-  standard Markdown report inline in chat.
+Save the complete report to `validation-report.md` (in
+`/workspace/deliverables/validation-report.md` when `/workspace` exists, or as
+a user-facing Markdown artifact / `<WORK_DIR>/validation-report.md`). Surface a
+concise Markdown Executive Summary + key findings in chat when an openable
+deliverable is available, or render the full report inline in chat-only runtimes.

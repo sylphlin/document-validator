@@ -78,7 +78,7 @@ def test_adk_bridge_builds_agent_with_native_skill_toolset(monkeypatch):
     agent = mod.build_agent(SKILL_DIR)
     assert agent.name == "document_validator"
     assert agent.model.model == "gemini-helium"
-    assert len(agent.tools) == 4  # SkillToolset + list_uploaded_files + fetch_drive_document + extract_uploaded_pdf
+    assert len(agent.tools) == 5  # SkillToolset + list + drive + search + extract
     assert callable(agent.instruction)
     rendered = agent.instruction(None)
     assert datetime.now(timezone.utc).date().isoformat() in rendered
@@ -87,7 +87,7 @@ def test_adk_bridge_builds_agent_with_native_skill_toolset(monkeypatch):
 
 def test_adk_bridge_lists_and_extracts_uploaded_pdf_artifact():
     mod = _load_bridge_module()
-    list_uploaded_files, extract_uploaded_pdf = mod.make_pdf_tools(SKILL_DIR)
+    list_uploaded_files, extract_uploaded_pdf, search_uploaded_pdf = mod.make_pdf_tools(SKILL_DIR)
 
     pdf_part = SimpleNamespace(
         inline_data=SimpleNamespace(display_name="plan.pdf", data=_make_sample_pdf_bytes()),
@@ -102,6 +102,12 @@ def test_adk_bridge_lists_and_extracts_uploaded_pdf_artifact():
     assert summary["status"] == "ok"
     assert "Total pages: 2" in summary["summary"]
     assert "Likely scanned/image-based pages (1): 2" in summary["summary"]
+
+    search_res = asyncio.run(search_uploaded_pdf("plan.pdf", "80422000,MissingTerm", ctx))
+    assert search_res["status"] == "ok"
+    assert "p.1:" in search_res["matches"]
+    assert "80422000" in search_res["matches"]
+    assert "`MissingTerm` -> no matches" in search_res["matches"]
 
     extracted = asyncio.run(extract_uploaded_pdf("plan.pdf", ctx, start_page=1, end_page=2, workers=2))
     assert extracted["status"] == "ok"
@@ -159,7 +165,7 @@ def test_adk_bridge_extracts_gcs_uri_with_caching(monkeypatch, tmp_path: Path):
         return dest
 
     monkeypatch.setattr(mod, "_download_gcs_uri", fake_download)
-    _, extract_uploaded_pdf = mod.make_pdf_tools(SKILL_DIR)
+    _, extract_uploaded_pdf, _ = mod.make_pdf_tools(SKILL_DIR)
     ctx = _FakeToolContext({})
 
     gcs_uri = "gs://demo-bucket/large-urban-plan.pdf"
@@ -203,7 +209,7 @@ def test_adk_bridge_fetches_drive_pdf_text_and_folder(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(mod, "_load_drive_fetcher", lambda _dir: fake_fdf)
 
     fetch_drive_document = mod.make_drive_tool(SKILL_DIR)
-    _, extract_uploaded_pdf = mod.make_pdf_tools(SKILL_DIR)
+    _, extract_uploaded_pdf, _ = mod.make_pdf_tools(SKILL_DIR)
     ctx = _FakeToolContext({})
 
     pdf_res = fetch_drive_document("https://drive.google.com/file/d/pdfFileId12345/view", ctx)

@@ -22,30 +22,26 @@
 ## 설계 철학과 로직
 
 ```mermaid
-flowchart TD
-    A([시작]) --> B
+flowchart LR
+    P0["<b>Phase 0: 접수</b><br/>[C-N] / [P-N] 목록화<br/>고속 PDF 스캔·목차"]
+    P1["<b>Phase 1: 체크리스트</b><br/>REQ-{ID} 추출<br/>criteria-checklist.md"]
+    CK{"사용자<br/>확인?"}
+    P2["<b>Phase 2: 대조 및 채점</b><br/>전체 검색 + 표 추출<br/>일관성·산술 감사"]
+    P3["<b>Phase 3: 보고서</b><br/>validation-report.md<br/>판정 및 수동 검토"]
 
-    B["Phase 0 — 접수\n0.1 문서 접수 (업로드 및 Drive 링크)\n0.2 문서 목록 작성\n0.3 비정형 문서 확인\n0.4 PDF 문서에서 텍스트 추출"]
-    B --> C
-
-    C["Phase 1 — 기준 체크리스트 추출\n1.1 기준 문서 분석\n1.2 기준 체크리스트 작성\n1.3 체크포인트 — 체크리스트 확인"]
-    C --> D{사용자가\n체크리스트를\n확인？}
-    D -- 수정 요청 --> C
-    D -- 확인됨 --> E
-
-    E["Phase 2 — 문서 대조 및 채점\n2.1 충족도 점수 척도\n2.2 확인 방법별 채점 로직\n2.3 조건부 요구사항 처리\n2.4 출처 추적\n2.5 모호한 사례 처리"]
-    E --> F
-
-    F["Phase 3 — 보고서 생성\n요약 · 상세 결과\n격차 상세 · 수동 검토 대기열\n판정 규칙：승인 · 보정 요청 · 반송 · 수동 검토로 상향"]
-    F --> G([종료])
+    P0 --> P1 --> CK
+    CK -- "수정 요청" --> P1
+    CK -- "확인됨" --> P2 --> P3
 ```
 
-### Phase 0 — 접수
-에이전트는 제공된 모든 문서를 목록화하고, 보고서 전체에서 추적할 수 있도록 짧은 ID를 부여합니다(예: 기준 문서는 `C-1`, `C-2`; 검토 대상 문서는 `P-1`, `P-2`, `P-3`). 문서가 비정형이거나 이미지 위주인 경우, 에이전트는 이를 알리고 최선을 다해 추출을 진행합니다.
+### Phase 0: 접수
+에이전트는 제공된 모든 문서를 목록화하고, 보고서 전체에서 추적할 수 있도록 짧은 ID를 부여합니다(예: 기준 문서는 `C-1`, `C-2`; 검토 대상 문서는 `P-1`, `P-2`, `P-3`).
 
 채팅에 직접 붙여넣기에는 너무 큰 문서는 직접 업로드하거나 Google Drive 링크로 제공할 수 있습니다(예: "이것이 검토 대상 문서입니다: https://drive.google.com/file/d/.../view"). **Gemini Enterprise(Gemini Agent)**에서는 로그인한 사용자의 권한으로 기본 내장된 Google Drive 커넥터를 사용하며, 업로드된 파일과 작업 파일은 `/workspace`에 자동으로 유지됩니다. 기본 Drive 커넥터가 없는 로컬 CLI / IDE 환경에서는 Application Default Credentials를 사용하는 [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py)로 대체되며, Google 네이티브 문서(Docs/Sheets/Slides)를 PDF로 내보내 일관된 페이지 인용 규칙을 유지합니다.
 
-PDF 입력의 경우, 에이전트는 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py)를 사용해 각 페이지를 Markdown으로 변환합니다 — 인용을 위해 페이지 번호를 보존하고, 표를 뒤섞인 텍스트가 아닌 실제 Markdown 표로 표현하며, 스캔/이미지 위주로 보이는 페이지에 표시를 남깁니다. 감지된 이미지는 기록되지만 내용이 추출되지는 않으므로, 검토자는 원본 PDF에서 도표를 확인해야 함을 알 수 있습니다. 처리 시간이 너무 오래 걸리는 페이지(큰 삽입 이미지)는 시간 초과되어 수동 검토 표시가 남습니다. 벡터 그래픽이 밀집된 페이지(CAD/3D 도면)는 다르게 처리됩니다 — 페이지의 텍스트(제목, 캡션, 주석)는 평소대로 추출되며, 도면 자체의 시각적 내용만 건너뜁니다. 어차피 사람이 원본 페이지를 직접 확인해야 하기 때문입니다. 큰 PDF는 한 번에 전부 읽어들이는 대신 페이지 범위 단위로 청크 처리되므로, 100페이지가 넘는 기준 문서도 한 번에 모두 로드할 필요가 없습니다.
+PDF 입력의 경우 [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py)의 2단계 파이프라인을 사용합니다:
+- **고속 전체 스캔 및 키워드 검색(`pypdfium2`)**: 수백 페이지 PDF도 몇 초 만에 스캔하며(CAD 벡터 도면에서도 멈추지 않음) 총 페이지 수와 스캔/CAD 페이지 목록을 파악합니다. 40페이지 초과 문서에서는 Phase 2에서 `--search`로 전체 문서에서 정확한 1-indexed PDF 페이지를 찾아 목차 오프셋 오류나 누락 장을 방지합니다.
+- **정밀 Markdown 표 추출(`pdfplumber` + CAD 고속 경로)**: 40페이지 이하는 전체 추출하고, 장문 문서는 "목차 해당 장 ∪ 검색 적중 페이지"의 합집합을 20–40페이지 청크로 추출해 페이지 번호·표 구조·CAD 페이지 내 텍스트 주석을 보존하며 단일 페이지 타임아웃 보호를 적용합니다.
 
 ### Phase 1 — 기준 체크리스트 추출
 에이전트는 기준 문서를 분석하여 모든 요구사항을 추출하고, 다음과 같이 분류합니다:
@@ -61,8 +57,8 @@ PDF 입력의 경우, 에이전트는 [`skills/document-validator/scripts/extrac
 
 다음 단계로 넘어가기 전에 체크포인트가 제시됩니다 — 사용자는 체크리스트를 확인하거나 누락된 요구사항을 추가해 달라고 요청할 수 있습니다. 사용자가 변경을 요청하면, 에이전트는 먼저 무엇이 바뀌었는지 설명하고, 업데이트된 전체 체크리스트를 다시 제시하여 확인을 받은 후에야 다음으로 진행합니다.
 
-### Phase 2 — 문서 대조 및 채점
-각 요구사항은 적절한 확인 방법(필드 존재 여부, 키워드 일치, 수치/형식 적합성, 논리적 일관성)을 사용하여 전체 검토 대상 문서를 기준으로 채점됩니다. 모호한 사례의 경우, 에이전트는 관련 문구를 인용하고, 자신의 해석을 명시하며, 필요한 경우 해당 항목을 수동 검토 대상으로 표시합니다.
+### Phase 2: 문서 대조 및 채점
+각 요구사항은 검토 대상 문서 전체를 기준으로 채점되며, 장 간·문서 간 일관성 감사(수치 대조 및 산술 검증, 달력 월 기준 기한 확인, 당사자명·머리글 오기 및 초안 잔여 문구 점검)를 함께 수행합니다. 모호한 사례에서는 관련 문구를 인용하고 해석을 명시하며 필요 시 수동 검토 대상으로 표시합니다.
 
 충족도 점수:
 
@@ -196,19 +192,19 @@ document-validator/
 │   └── AGENTS.md                           # plugin.json을 통해 배포되는 클라이언트 실행 불변 규칙
 ├── skills/                                 # 단일 진실 공급원 (SSOT)
 │   └── document-validator/
-│       ├── SKILL.md                        # 핵심 4단계 워크플로 (300줄 미만, 점진적 공개 지원)
+│       ├── SKILL.md                        # 핵심 4단계 워크플로 (약 210줄, 점진적 공개 지원)
 │       ├── references/
-│       │   ├── scoring-and-guidelines.md   # Phase 2 채점 기준, 모호 사례 형식 및 예외 지침
+│       │   ├── scoring-and-guidelines.md   # Phase 2 문서 간 일관성 감사, 모호 사례 및 예외 지침
 │       │   └── report-template.md          # Phase 3 표준 보고서 템플릿 및 판정 규칙
 │       └── scripts/
-│           ├── extract_pdf_text.py         # PDF -> Markdown 추출 (병렬 워커 + CAD 고속 경로)
-│           └── fetch_drive_file.py         # 로컬 Google Drive 대체 스크립트 (ADC; GE zip에서 제외)
+│           ├── extract_pdf_text.py         # 2단계 PDF 도구 (pypdfium2 고속 스캔/검색 + pdfplumber 표 추출)
+│           └── fetch_drive_file.py         # Google Drive 헬퍼 (ADC; GE Skill zip에서 제외)
 ├── scripts/
 │   └── build_ge_skill_zip.py               # Gemini Enterprise 업로드용 Skill zip 생성 및 검증
 ├── adk-bridge/                             # Classic Gemini Enterprise (GCP Project)용 경량 ADK 2.x 브리지
 │   ├── agent/
 │   │   ├── __init__.py                     # ADK App(SaveFilesAsArtifactsPlugin 포함) 및 root_agent 노출
-│   │   └── agent.py                        # SkillToolset + Artifact 인식 PDF 추출 경량 래퍼
+│   │   └── agent.py                        # SkillToolset + Artifact/GCS/Drive + PDF 검색/추출 경량 래퍼
 │   ├── requirements.txt                    # Vertex AI Agent Engine 런타임 의존성
 │   └── deploy.sh                           # 배포 시 skills/document-validator/를 동적 스테이징해 Agent Engine에 배포
 ├── tests/
@@ -316,7 +312,7 @@ cd ~/.gemini/config/plugins/document-validator
 
 `adk-bridge/`는 경량 **ADK 2.x** 에이전트를 **Vertex AI Agent Engine**에 배포하고 Classic Gemini Enterprise에 등록하여, 단일 에이전트가 스킬 규칙과 업로드된 PDF를 직접 제어하도록 합니다:
 - **중복 스킬 미러 제거**: `adk-bridge/agent/agent.py`는 ADK 2.x 기본 `SkillToolset`으로 `skills/document-validator/`(`SKILL.md` + `references/`)를 직접 로드하며, `adk-bridge/deploy.sh`가 배포 시 임시 디렉터리에 동적으로 스테이징합니다.
-- **업로드 PDF 및 대용량 링크 지원**: `SaveFilesAsArtifactsPlugin`과 경량 `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` 도구가 `extract_pdf_text.py`와 직접 연결되어 채팅 첨부 파일(총 24 MiB 미만, Vertex AI Agent Engine 32 MiB 요청 제한), `gs://bucket/file.pdf` URI 및 Google Drive 링크(24 MiB 초과 대용량 PDF용)를 모두 지원합니다. v1 시기의 커스텀 GCS 세션 스토리지나 비동기 폴링 코드는 필요하지 않습니다.
+- **업로드 PDF 및 대용량 링크 지원**: `SaveFilesAsArtifactsPlugin`과 경량 `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` 도구가 `extract_pdf_text.py`와 직접 연결되어(기본 모델 `gemini-helium`, `THINKING_LEVEL=MEDIUM`) 채팅 첨부 파일(총 24 MiB 미만, Vertex AI Agent Engine 32 MiB 요청 제한), `gs://bucket/file.pdf` URI 및 Google Drive 링크(24 MiB 초과 대용량 PDF용)를 모두 지원합니다. v1 시기의 커스텀 GCS 세션 스토리지나 비동기 폴링 코드는 필요하지 않습니다.
 
 #### 사전 준비
 - Vertex AI API, Cloud Storage API 및 Classic Gemini Enterprise가 활성화된 GCP 프로젝트.

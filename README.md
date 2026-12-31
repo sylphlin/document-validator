@@ -22,30 +22,26 @@ The agent does not simply scan for keywords. It builds a structured criteria che
 ## Design Philosophy & Logic
 
 ```mermaid
-flowchart TD
-    A([Start]) --> B
+flowchart LR
+    P0["<b>Phase 0: Intake</b><br/>Inventory [C-N] / [P-N]<br/>Fast PDF scan & TOC"]
+    P1["<b>Phase 1: Checklist</b><br/>Extract REQ-{ID}<br/>criteria-checklist.md"]
+    CK{"User<br/>confirms?"}
+    P2["<b>Phase 2: Match & Score</b><br/>Full-PDF search + tables<br/>Consistency & Indeterminate"]
+    P3["<b>Phase 3: Report</b><br/>validation-report.md<br/>Disposition & Manual Review"]
 
-    B["Phase 0 — Intake\n0.1 Accepting Documents (Uploads & Drive)\n0.2 Build the Document Inventory\n0.3 Check for Unstructured Documents\n0.4 Extracting Text from PDF Documents"]
-    B --> C
-
-    C["Phase 1 — Criteria Checklist Extraction\n1.1 Parse the Criteria Documents\n1.2 Build the Criteria Checklist\n1.3 Checkpoint — Confirm Criteria Checklist"]
-    C --> D{User confirms\nchecklist?}
-    D -- Requests a change --> C
-    D -- Confirmed --> E
-
-    E["Phase 2 — Document Matching & Scoring\n2.1 Coverage Score Scale\n2.2 Scoring Logic by Check Method\n2.3 Handling Conditional Requirements\n2.4 Source Tracking\n2.5 Handling Ambiguous Cases"]
-    E --> F
-
-    F["Phase 3 — Report Generation\nExecutive Summary · Detailed Results\nGap Details · Manual Review Queue\nDisposition Rules: Approve · Request correction · Return filing · Escalate for review"]
-    F --> G([End])
+    P0 --> P1 --> CK
+    CK -- "Edit" --> P1
+    CK -- "Confirm" --> P2 --> P3
 ```
 
-### Phase 0 — Intake
-The agent inventories all provided documents and assigns short IDs for traceability throughout the report (e.g. `C-1`, `C-2` for the criteria documents; `P-1`, `P-2`, `P-3` for the pending documents). If any document is unstructured or image-based, the agent announces this and proceeds with best-effort extraction.
+### Phase 0: Intake
+The agent inventories all provided documents and assigns short IDs for traceability throughout the report (e.g. `C-1`, `C-2` for criteria documents; `P-1`, `P-2`, `P-3` for pending documents).
 
 Documents that are too large to paste into chat can be uploaded directly or provided as a Google Drive link (e.g. "Here is the pending document: https://drive.google.com/file/d/.../view"). In **Gemini Enterprise (Gemini Agent)**, the agent uses the built-in Google Drive connector under the signed-in user's own permissions, with uploaded and working files persisted automatically in `/workspace`. In local CLI/IDE environments without a built-in Drive connector, the skill falls back to [`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py) using Application Default Credentials (exporting Google-native Docs/Sheets/Slides to PDF for consistent page citations, reading plain text/Markdown directly, and expanding folder links into individual inventory entries).
 
-For PDF inputs, the agent uses [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) to convert each page to Markdown — preserving page numbers for citation, rendering tables as real Markdown tables instead of jumbled text, and flagging pages that look scanned/image-based. Detected images are noted but not extracted, so a reviewer knows to check the original PDF for figures. A page that takes too long (a large embedded image) times out and is flagged for manual review. A page dense with vector graphics (a CAD/3D drawing) is handled differently: any text on it — titles, captions, notes — is still extracted normally; only the drawing's own visual content is skipped, since that needs a human to look at the rendered page either way. Large PDFs are pulled in page-range chunks instead of one large dump, so a 100+ page criteria document doesn't need to be loaded all at once.
+For PDF inputs, the agent uses [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) with a dual-tier pipeline:
+- **Fast full-PDF scan & keyword search (`pypdfium2`)**: Scans hundreds of pages in a few seconds (immune to CAD vector hangs) to count pages, flag scanned/drawing pages, and locate exact 1-indexed PDF page hits across the entire document (`--search`) so long PDFs (> 40 pages) avoid TOC page-offset drift and hidden cross-chapter clauses.
+- **Precision Markdown extraction (`pdfplumber` + CAD fast path)**: Extracts short PDFs (<= 40 pages) in full, or the union of TOC-referenced chapters and search-hit pages in 20–40 page chunks, preserving page numbers and real Markdown tables while keeping CAD text (titles, captions, notes) and capping slow image pages with per-page timeouts.
 
 ### Phase 1 — Criteria Checklist Extraction
 The agent parses the criteria documents and extracts every requirement, classifying each one by type:
@@ -61,8 +57,8 @@ When the criteria have a multi-level structure (chapter → article → item), e
 
 A checkpoint is presented before proceeding — the user can confirm the checklist or add missing requirements. If the user requests a change, the agent describes what changed and re-presents the full updated checklist for confirmation before moving on.
 
-### Phase 2 — Document Matching & Scoring
-Each requirement is scored against the full pending documents using the appropriate check method (field presence, keyword match, numeric/format compliance, or logical consistency). For ambiguous cases, the agent quotes the relevant passage, states its interpretation, and flags the item for manual review if needed.
+### Phase 2: Document Matching & Scoring
+Each requirement is evaluated against the pending documents with cross-chapter and cross-document consistency auditing (checking figures, arithmetic totals, calendar-month date validity, named parties, headers, and draft placeholders). For ambiguous cases, the agent quotes the relevant passage, states its interpretation, and flags the item for manual review if needed.
 
 Coverage scores:
 
@@ -202,19 +198,19 @@ document-validator/
 │   └── AGENTS.md                           # Client execution invariants distributed via plugin.json
 ├── skills/                                 # Single Source of Truth (SSOT)
 │   └── document-validator/
-│       ├── SKILL.md                        # Core 4-phase workflow (< 300 lines, progressive disclosure)
+│       ├── SKILL.md                        # Core 4-phase workflow (~210 lines, progressive disclosure)
 │       ├── references/
-│       │   ├── scoring-and-guidelines.md   # Phase 2 rubrics, ambiguous-case format & edge cases
+│       │   ├── scoring-and-guidelines.md   # Phase 2 consistency audit, ambiguous cases & edge-case guidelines
 │       │   └── report-template.md          # Phase 3 standard report template & disposition rules
 │       └── scripts/
-│           ├── extract_pdf_text.py         # PDF -> Markdown extraction (parallel workers + CAD fast path)
-│           └── fetch_drive_file.py         # Local Google Drive fallback (ADC; excluded from GE zip)
+│           ├── extract_pdf_text.py         # Dual-tier PDF tool (pypdfium2 fast scan/search + pdfplumber tables)
+│           └── fetch_drive_file.py         # Google Drive helper (ADC; excluded from GE Skill zip)
 ├── scripts/
 │   └── build_ge_skill_zip.py               # Builds & validates Gemini Enterprise uploadable Skill zip
 ├── adk-bridge/                             # Thin ADK 2.x bridge for Classic Gemini Enterprise (GCP Project)
 │   ├── agent/
 │   │   ├── __init__.py                     # Exports ADK App (with SaveFilesAsArtifactsPlugin) & root_agent
-│   │   └── agent.py                        # SkillToolset + Artifact-aware PDF extraction wrapper
+│   │   └── agent.py                        # SkillToolset + Artifact/GCS/Drive + PDF search & extract wrapper
 │   ├── requirements.txt                    # Vertex AI Agent Engine runtime dependencies
 │   └── deploy.sh                           # Dynamically stages skills/document-validator/ & deploys to Agent Engine
 ├── tests/
@@ -322,7 +318,7 @@ If your organization runs **Classic Gemini Enterprise** provisioned inside a Goo
 
 `adk-bridge/` solves this cleanly by deploying a single thin **ADK 2.x** agent to **Vertex AI Agent Engine** and registering it with your Classic Gemini Enterprise app:
 - **Zero Skill Duplication**: `adk-bridge/agent/agent.py` loads `skills/document-validator/` directly through ADK 2.x's native `SkillToolset` (`SKILL.md` + `references/`), and `adk-bridge/deploy.sh` stages those files into a temporary directory at deploy time.
-- **Direct Uploaded PDF Access & Large-File Links**: `SaveFilesAsArtifactsPlugin` + lightweight `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` tools pass chat attachments (< 24 MiB total, Vertex AI Agent Engine's 32 MiB inline request limit), `gs://bucket/file.pdf` URIs, or Google Drive links (for large PDFs > 24 MiB) directly to `extract_pdf_text.py` without custom GCS session stores or async polling boilerplate.
+- **Direct Uploaded PDF Access & Large-File Links**: `SaveFilesAsArtifactsPlugin` + lightweight `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` tools pass chat attachments (< 24 MiB total, Vertex AI Agent Engine's 32 MiB inline request limit), `gs://bucket/file.pdf` URIs, or Google Drive links (for large PDFs > 24 MiB) directly to `extract_pdf_text.py` without custom GCS session stores or async polling boilerplate (defaults to `gemini-helium` with `THINKING_LEVEL=MEDIUM`).
 
 #### Prerequisites
 - A Google Cloud Project with Vertex AI API, Cloud Storage API, and Classic Gemini Enterprise enabled.

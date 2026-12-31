@@ -22,30 +22,26 @@
 ## 設計思想とロジック
 
 ```mermaid
-flowchart TD
-    A([開始]) --> B
+flowchart LR
+    P0["<b>Phase 0：受付</b><br/>[C-N] / [P-N] 一覧化<br/>高速 PDF スキャン・目次"]
+    P1["<b>Phase 1：基準表</b><br/>REQ-{ID} 抽出<br/>criteria-checklist.md"]
+    CK{"ユーザーが<br/>確認？"}
+    P2["<b>Phase 2：照合・採点</b><br/>全文検索 + 表抽出<br/>整合性・算術監査"]
+    P3["<b>Phase 3：レポート</b><br/>validation-report.md<br/>判定・要人手確認"]
 
-    B["Phase 0 — 受付\n0.1 文書受領（アップロードと Drive リンク）\n0.2 文書一覧の作成\n0.3 非構造化文書の確認\n0.4 PDF 文書からのテキスト抽出"]
-    B --> C
-
-    C["Phase 1 — 基準チェックリストの抽出\n1.1 基準文書の解析\n1.2 基準チェックリストの構築\n1.3 チェックポイント — チェックリストの確認"]
-    C --> D{ユーザーが\nチェックリストを\n確認？}
-    D -- 修正を要求 --> C
-    D -- 確認済み --> E
-
-    E["Phase 2 — 文書照合とスコアリング\n2.1 カバレッジスコア尺度\n2.2 確認方法別のスコアリングロジック\n2.3 条件付き要件の処理\n2.4 ソース追跡\n2.5 曖昧なケースの処理"]
-    E --> F
-
-    F["Phase 3 — レポート生成\nエグゼクティブサマリー · 詳細結果\nギャップ詳細 · 要人手確認キュー\n判定ルール：承認 · 修正要求 · 返却 · 人手レビューへ昇格"]
-    F --> G([終了])
+    P0 --> P1 --> CK
+    CK -- "修正要求" --> P1
+    CK -- "確認済み" --> P2 --> P3
 ```
 
-### Phase 0 — 受付
-エージェントは提供されたすべての文書を一覧化し、レポート全体で追跡できるよう短い ID を割り当てます（例：基準文書は `C-1`、`C-2`、対象文書は `P-1`、`P-2`、`P-3`）。文書が非構造化または画像主体の場合、エージェントはその旨を通知し、ベストエフォートで抽出を続行します。
+### Phase 0：受付
+エージェントは提供されたすべての文書を一覧化し、レポート全体で追跡できるよう短い ID を割り当てます（例：基準文書は `C-1`、`C-2`、対象文書は `P-1`、`P-2`、`P-3`）。
 
 チャットに直接貼り付けるには大きすぎる文書は、直接アップロードするか Google Drive リンクで提供できます（例：「これが対象文書です：https://drive.google.com/file/d/.../view」）。**Gemini Enterprise（Gemini Agent）** では、サインイン済みユーザーの権限で組み込みの Google Drive コネクタが使用され、アップロード済みファイルや作業ファイルは `/workspace` に自動保持されます。組み込みの Drive コネクタがないローカル CLI / IDE 環境では、[`skills/document-validator/scripts/fetch_drive_file.py`](skills/document-validator/scripts/fetch_drive_file.py)（Application Default Credentials 使用）にフォールバックし、Google ネイティブ文書（Docs/Sheets/Slides）を PDF にエクスポートしてページ引用規則を統一します。
 
-PDF 入力に対しては、エージェントは [`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) を使って各ページを Markdown に変換します——引用のためにページ番号を保持し、表を雑然としたテキストではなく実際の Markdown 表として表現し、スキャン/画像主体と思われるページにフラグを立てます。検出された画像は記録されますが内容は抽出されないため、レビュアーは元の PDF で図表を確認する必要があることがわかります。処理に時間がかかりすぎるページ（大きな埋め込み画像）はタイムアウトし、要人手確認としてフラグが立てられます。ベクター図形が密集しているページ（CAD/3D 図面）の扱いは異なります——ページ上のテキスト（見出し、図説、注記）は通常どおり抽出され、図面そのものの視覚的内容だけがスキップされます。これはいずれにせよ人間が元のページを確認する必要があるためです。大きな PDF は一度にまとめて読み込むのではなくページ範囲ごとのチャンクで取得されるため、100 ページを超える基準文書も一度に全部読み込む必要はありません。
+PDF 入力に対しては、[`skills/document-validator/scripts/extract_pdf_text.py`](skills/document-validator/scripts/extract_pdf_text.py) の 2 層パイプラインを使用します：
+- **高速全文スキャン・キーワード検索（`pypdfium2`）**：数百ページの PDF も数秒で走査し（CAD ベクター図面でもハングしない）、総ページ数・スキャン／CAD ページ一覧を取得。40 ページ超の文書では Phase 2 で `--search` により全ページから正確な 1 始まり PDF ページ番号を特定し、目次ずれや他章の記載漏れを防ぎます。
+- **高精度 Markdown 表抽出（`pdfplumber` + CAD 高速パス）**：40 ページ以下は全ページ抽出、長文書は「目次該当章 ∪ 検索ヒットページ」の和集合を 20–40 ページ単位で Markdown 化し、ページ番号・表構造・CAD ページ上のテキスト注記を保持しつつ単ページタイムアウト保護を適用します。
 
 ### Phase 1 — 基準チェックリストの抽出
 エージェントは基準文書を解析し、すべての要件を抽出して以下のように分類します：
@@ -61,8 +57,8 @@ PDF 入力に対しては、エージェントは [`skills/document-validator/sc
 
 次のステップに進む前にチェックポイントが提示されます——ユーザーはチェックリストを確認するか、欠落している要件を追加するよう依頼できます。ユーザーが変更を依頼した場合、エージェントはまず何を変更したかを説明し、更新後の完全なチェックリストを再提示して確認を求めてから次に進みます。
 
-### Phase 2 — 文書照合とスコアリング
-各要件は適切な確認方法（フィールドの有無、キーワード一致、数値/形式の適合性、論理的整合性）を用いて対象文書全体に対してスコアリングされます。曖昧なケースでは、エージェントは関連する文章を引用し、自身の解釈を明示し、必要に応じてその項目を要人手確認としてフラグします。
+### Phase 2：文書照合とスコアリング
+各要件は対象文書全体に対して採点されるとともに、章間・文書間の整合性監査（数値の桁単位照合と算術検算、暦月ベースの日付期限確認、当事者名・ヘッダー誤記・下書き残存の検出）を実行します。曖昧なケースでは、関連文章を引用し解釈を明示したうえで要人手確認としてフラグします。
 
 カバレッジスコア：
 
@@ -196,19 +192,19 @@ document-validator/
 │   └── AGENTS.md                           # plugin.json 経由で配布されるクライアント実行不変条件
 ├── skills/                                 # 単一の信頼できる情報源（SSOT）
 │   └── document-validator/
-│       ├── SKILL.md                        # 4 フェーズの中核ワークフロー（300 行未満、段階的開示対応）
+│       ├── SKILL.md                        # 4 フェーズの中核ワークフロー（約 210 行、段階的開示対応）
 │       ├── references/
-│       │   ├── scoring-and-guidelines.md   # Phase 2 採点基準、曖昧ケース形式、エッジケース指針
+│       │   ├── scoring-and-guidelines.md   # Phase 2 文書間整合性監査、曖昧ケース、エッジケース指針
 │       │   └── report-template.md          # Phase 3 標準レポートテンプレートおよび判定ルール
 │       └── scripts/
-│           ├── extract_pdf_text.py         # PDF -> Markdown 抽出（並列ワーカー + CAD 高速パス）
-│           └── fetch_drive_file.py         # ローカル環境向け Google Drive フォールバック（GE zip から除外）
+│           ├── extract_pdf_text.py         # 2 層 PDF ツール（pypdfium2 高速スキャン／検索 + pdfplumber 表抽出）
+│           └── fetch_drive_file.py         # Google Drive 取得ヘルパー（ADC；GE Skill zip から除外）
 ├── scripts/
 │   └── build_ge_skill_zip.py               # Gemini Enterprise アップロード用 Skill zip の生成と検証
 ├── adk-bridge/                             # Classic Gemini Enterprise（GCP Project）向け軽量 ADK 2.x ブリッジ
 │   ├── agent/
 │   │   ├── __init__.py                     # ADK App（SaveFilesAsArtifactsPlugin 込み）および root_agent を公開
-│   │   └── agent.py                        # SkillToolset + Artifact 対応 PDF 抽出の薄型ラッパー
+│   │   └── agent.py                        # SkillToolset + Artifact/GCS/Drive + PDF 検索・抽出ラッパー
 │   ├── requirements.txt                    # Vertex AI Agent Engine 実行時依存関係
 │   └── deploy.sh                           # デプロイ時に skills/document-validator/ を動的ステージングして配備
 ├── tests/
@@ -316,7 +312,7 @@ cd ~/.gemini/config/plugins/document-validator
 
 `adk-bridge/` は軽量な **ADK 2.x** エージェントを **Vertex AI Agent Engine** にデプロイして Classic Gemini Enterprise へ登録することで、単一エージェントがスキル定義と添付 PDF の両方を直接制御できるようにします：
 - **スキルの重複管理なし**：`adk-bridge/agent/agent.py` は ADK 2.x 標準の `SkillToolset` で `skills/document-validator/`（`SKILL.md` + `references/`）を直接読み込み、`adk-bridge/deploy.sh` がデプロイ時に一時ディレクトリへ動的コピーします。
-- **添付 PDF と大容量リンクの両方に対応**：`SaveFilesAsArtifactsPlugin` と軽量な `list_uploaded_files` / `extract_uploaded_pdf` / `fetch_drive_document` ツールにより `extract_pdf_text.py` を直接実行でき、チャット添付（合計 24 MiB 未満、Vertex AI Agent Engine の 32 MiB リクエスト上限内）、`gs://bucket/file.pdf` URI、および Google Drive リンク（24 MiB 超の大容量 PDF 向け）に対応します。v1 時代の独自 GCS セッション管理や非同期ポーリング処理は不要です。
+- **添付 PDF と大容量リンクの両方に対応**：`SaveFilesAsArtifactsPlugin` と軽量な `list_uploaded_files` / `search_uploaded_pdf` / `extract_uploaded_pdf` / `fetch_drive_document` ツールにより `extract_pdf_text.py` を直接実行でき（既定モデル `gemini-helium`、`THINKING_LEVEL=MEDIUM`）、チャット添付（合計 24 MiB 未満、Vertex AI Agent Engine の 32 MiB リクエスト上限内）、`gs://bucket/file.pdf` URI、および Google Drive リンク（24 MiB 超の大容量 PDF 向け）に対応します。v1 時代の独自 GCS セッション管理や非同期ポーリング処理は不要です。
 
 #### 前提条件
 - Vertex AI API、Cloud Storage API、および Classic Gemini Enterprise が有効な GCP プロジェクト。
